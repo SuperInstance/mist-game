@@ -3,9 +3,10 @@
 // Persistent progress is the HOOK that keeps players coming back
 // ============================================================
 
-import { SaveData, Rank, LevelResult, SheepBreed, DailyChallenge, RANK_ORDER } from './types';
-import { ALL_DISCOVERIES } from './collections';
-import { getTodayString, generateDailyChallenge } from './daily';
+import { SaveData, Rank, LevelResult, SheepBreed, DailyChallenge, CollectibleEntity, CollectibleType } from './types';
+import { ALL_DISCOVERIES, ALL_STICKERS } from './collections';
+import { getTodayString } from './daily';
+import { LEVELS } from './levels';
 
 const SAVE_KEY = 'mist_save_data';
 const SAVE_VERSION = 1;
@@ -119,7 +120,7 @@ export function saveLevelResult(save: SaveData, result: LevelResult): SaveData {
     totalSheepHerded: save.totalSheepHerded + (isNew ? Math.max(0, result.sheepHerded - (existing?.sheepHerded ?? 0)) : 0),
     totalBarks: save.totalBarks + (isNew ? Math.max(0, result.barksUsed - (existing?.barksUsed ?? 0)) : 0),
     totalTimePlayed: save.totalTimePlayed + result.time,
-    totalLevelsCompleted: save.totalLevelsCompleted + (isNew ? 1 : 0),
+    totalLevelsCompleted: save.totalLevelsCompleted + (existing ? 0 : 1),
   };
 
   // Award skill points for new stars
@@ -139,9 +140,10 @@ export function saveLevelResult(save: SaveData, result: LevelResult): SaveData {
     updated.highestUnlockedLevel = completedLevelIds[completedLevelIds.length - 1];
   }
 
-  // Perfect herd check
+  // Perfect herd check — count each level's first perfect herd only (no replay farming)
   if (result.sheepHerded === result.sheepTotal) {
-    updated.perfectHerds = (updated.perfectHerds || 0) + 1;
+    updated.perfectHerds = (updated.perfectHerds || 0) + (existing?.wasPerfect ? 0 : 1);
+    updated.levelResults[result.levelId] = { ...updated.levelResults[result.levelId], wasPerfect: true };
   }
 
   // Award stickers for milestones
@@ -167,6 +169,40 @@ export function saveDiscovery(save: SaveData, conceptKey: string): SaveData {
     ...save,
     discoveries: { ...save.discoveries, [conceptKey]: true },
     discoveryCount: save.discoveryCount + 1,
+  };
+}
+
+/**
+ * Record any collected pickup in one place: stickers unlock in the sticker
+ * book, sheep-catalog entries fill the breed catalog, everything else becomes
+ * a discovery. Prevents phantom discovery keys for sticker pickups.
+ */
+export function recordCollectible(save: SaveData, collectible: Pick<CollectibleEntity, 'collectibleType' | 'conceptKey'>): SaveData {
+  if (collectible.collectibleType === CollectibleType.Sticker) {
+    return unlockStickerCollectible(save, collectible.conceptKey);
+  }
+  let updated = saveDiscovery(save, collectible.conceptKey);
+  if (collectible.conceptKey.startsWith('breed_')) {
+    updated = saveBreedCatalog(updated, collectible.conceptKey.replace('breed_', '') as SheepBreed);
+  }
+  if (collectible.collectibleType === CollectibleType.FarmUpgrade && !updated.farmUpgrades.includes(collectible.conceptKey)) {
+    updated = { ...updated, farmUpgrades: [...updated.farmUpgrades, collectible.conceptKey] };
+  }
+  return updated;
+}
+
+/** Unlock a collected sticker by concept key (falls back to `sticker_<key>` id form). */
+export function unlockStickerCollectible(save: SaveData, conceptKey: string): SaveData {
+  const candidates = [conceptKey, `sticker_${conceptKey}`];
+  const stickerId = candidates.find(k => ALL_STICKERS.some(s => s.id === k));
+  if (!stickerId || save.stickers[stickerId]) {
+    // Not a real sticker id (e.g. 'first_bark' is only a discovery) — record as discovery instead.
+    return stickerId ? save : saveDiscovery(save, conceptKey);
+  }
+  return {
+    ...save,
+    stickers: { ...save.stickers, [stickerId]: true },
+    stickerCount: save.stickerCount + 1,
   };
 }
 
@@ -220,7 +256,7 @@ export function calculateRank(save: SaveData): Rank {
 
 export function getCompletionPercentage(save: SaveData): number {
   // Stars are 60% weight, discoveries are 40%
-  const totalPossibleStars = 10 * 3; // Updated for 10 levels
+  const totalPossibleStars = LEVELS.length * 3;
   const earnedStars = Object.values(save.levelResults).reduce((sum, r) => sum + (r.stars ?? 0), 0);
   const totalDiscoveries = Object.keys(ALL_DISCOVERIES).length || 1;
   const foundDiscoveries = Object.keys(save.discoveries).length;

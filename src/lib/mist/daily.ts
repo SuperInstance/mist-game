@@ -6,7 +6,9 @@
 import { DailyChallenge, DailyRule, Weather, SheepBreed, SeededRNG } from './types';
 
 export function getTodayString(): string {
-  return new Date().toISOString().split('T')[0];
+  // Local date, not UTC — dailies should roll over at the player's midnight.
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function dateSeed(dateStr: string): number {

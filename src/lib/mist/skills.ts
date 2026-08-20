@@ -18,7 +18,7 @@ export const SKILL_TREE: SkillNode[] = [
     cost: 1,
     rank: Rank.Apprentice,
     tier: 1,
-    effect: { type: 'stat_boost', stat: 'stamina', value: 20, description: '+20% stamina' },
+    effect: { type: 'stat_boost', stat: 'stamina_max', value: 20, description: '+20% stamina' },
     unlocked: false,
   },
   {
@@ -93,7 +93,7 @@ export const SKILL_TREE: SkillNode[] = [
     rank: Rank.Journeyman,
     tier: 1,
     requires: ['app_stamina_1'],
-    effect: { type: 'stat_boost', stat: 'stamina', value: 30, description: '+30% stamina regen' },
+    effect: { type: 'stat_boost', stat: 'stamina_regen', value: 30, description: '+30% stamina regen' },
     unlocked: false,
   },
   {
@@ -220,7 +220,7 @@ export function getSkillsForRank(rank: Rank): SkillNode[] {
 
 export function getAvailableSkills(unlockedIds: string[], skillPoints: number): SkillNode[] {
   return SKILL_TREE.filter(s => {
-    if (s.unlocked) return false;
+    if (unlockedIds.includes(s.id)) return false;
     if (s.cost > skillPoints) return false;
     if (s.requires) {
       if (!s.requires.every(req => unlockedIds.includes(req))) return false;
@@ -233,7 +233,7 @@ export function getAvailableSkills(unlockedIds: string[], skillPoints: number): 
 export function canUnlockSkill(skillId: string, unlockedIds: string[], skillPoints: number): boolean {
   const skill = SKILL_TREE.find(s => s.id === skillId);
   if (!skill) return false;
-  if (skill.unlocked) return false;
+  if (unlockedIds.includes(skillId)) return false;
   if (skill.cost > skillPoints) return false;
   if (skill.requires) {
     if (!skill.requires.every(req => unlockedIds.includes(req))) return false;

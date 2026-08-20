@@ -77,6 +77,8 @@ export const ALL_DISCOVERIES: Record<string, { name: string; description: string
   transfer_learning: { name: 'Transfer Learning', description: 'Using knowledge from one task to help with another. Like using herding skills in snow!', type: CollectibleType.ConceptPage, icon: '🔄' },
   breed_cheviot: { name: 'Cheviot Sheep', description: 'Hill breed — sure-footed on steep terrain. Represents gradient ascent — finding the path uphill to better solutions!', type: CollectibleType.SheepCatalog, icon: '🐑' },
   breed_romanov: { name: 'Romanov Sheep', description: 'Russian breed that thrives in cold. Represents the "cold start" problem — when AI has no prior data!', type: CollectibleType.SheepCatalog, icon: '🐑' },
+  breed_wooly: { name: 'Wooly Sheep', description: 'The classic fluffy white sheep — the very first data points in your dataset!', type: CollectibleType.SheepCatalog, icon: '🐑' },
+  breed_dorper: { name: 'Dorper Sheep', description: 'Hardy hair sheep that shed their own wool. Represents regularization — keeping only what matters!', type: CollectibleType.SheepCatalog, icon: '🐑' },
   upgrade_hot_spring: { name: 'Hot Spring', description: 'A natural hot spring blueprint. Sheep (and puppies) can warm up here!', type: CollectibleType.FarmUpgrade, icon: '♨' },
   deep_learning: { name: 'Deep Learning', description: 'Stacking many layers of neurons to learn increasingly complex patterns!', type: CollectibleType.ConceptPage, icon: '🧠' },
   backpropagation: { name: 'Backpropagation', description: 'How neural networks learn: send a signal forward, measure the error, then propagate corrections backward!', type: CollectibleType.ConceptPage, icon: '↩' },

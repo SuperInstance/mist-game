@@ -5,18 +5,16 @@
 
 import { create } from 'zustand';
 import {
-  GameState, GameScreen, DogEntity, SheepEntity, Tile, TileType,
-  LevelDef, InputState, DogAbility, Rank, Weather, Season,
-  Particle, ParticleType, SaveData, LevelResult, Direction, SeededRNG,
+  GameState, GameScreen, DogEntity, LevelConstraints, InputState, DogAbility, Weather, Season,
+  Particle, ParticleType, SaveData, LevelResult, Direction, DialogNode, SeededRNG,
   DOG_SPEED, STAMINA_MAX, STAMINA_DRAIN_RATE, STAMINA_REGEN_RATE,
-  BARK_BASE_RADIUS, BARK_COOLDOWN, TILE_SIZE,
+  BARK_BASE_RADIUS, BARK_COOLDOWN,
 } from './types';
 import { RANK_FLOCKING_PRESETS, FlockingParams, updateFlocking, checkPenEntries, checkLostSheep } from './flocking';
-import { generateTerrain, spawnSheep, spawnCollectibles, spawnObstacles, isTileInPen } from './procedural';
-import { LEVELS, DIALOG_TREE, calculateStars, isLevelUnlocked, getLevelById } from './levels';
+import { generateTerrain, spawnSheep, spawnCollectibles, spawnObstacles } from './procedural';
+import { LEVELS, DIALOG_TREE, calculateStars, getLevelById } from './levels';
 import { SKILL_TREE, canUnlockSkill } from './skills';
-import { ALL_DISCOVERIES, ALL_STICKERS, BREED_INFO, ALL_FARM_UPGRADES } from './collections';
-import { loadSave, saveSave, saveLevelResult, saveDiscovery, saveBreedCatalog, unlockSkill, saveDailyChallenge, createNewSave, resetSave as resetSaveData } from './save';
+import { loadSave, saveSave, saveLevelResult, recordCollectible, unlockSkill, saveDailyChallenge, createNewSave, resetSave as resetSaveData } from './save';
 import { generateDailyChallenge, getTodayString, getDailyWeather, getDailyBreeds } from './daily';
 
 export interface MistStore extends GameState {
@@ -65,14 +63,28 @@ function createDogEntity(pos: { x: number; y: number }, unlockedAbilities: strin
     .map(id => SKILL_TREE.find(s => s.id === id)?.effect.ability)
     .filter(Boolean) as DogAbility[];
 
+  // Apply creation-time stat boosts from unlocked skills
+  let barkRadius = BARK_BASE_RADIUS;
+  let staminaMax = STAMINA_MAX;
+  for (const id of unlockedAbilities) {
+    const effect = SKILL_TREE.find(s => s.id === id)?.effect;
+    if (effect?.stat === 'bark_radius' && effect.value) {
+      barkRadius *= 1 + effect.value / 100;
+    }
+    if (effect?.stat === 'stamina_max' && effect.value) {
+      staminaMax *= 1 + effect.value / 100;
+    }
+  }
+
   return {
     id: 'dog_player',
     type: 'dog' as never,
     pos: { ...pos },
     vel: { x: 0, y: 0 },
     facing: 'down',
-    stamina: STAMINA_MAX,
-    barkRadius: BARK_BASE_RADIUS,
+    stamina: staminaMax,
+    staminaMax,
+    barkRadius,
     barkCooldown: 0,
     isBarking: false,
     isMoving: false,
@@ -147,22 +159,21 @@ export const useMistStore = create<MistStore>((set, get) => ({
     if (!level) return;
 
     const save = get().saveData;
-    const isDaily = false;
     // Use level seed + current day for variation on replay
-    const dayVariation = Date.now() % 10000;
+    // Stable per-day variation so replays within a day share terrain
+    const dayVariation = getTodayString().split('').reduce((a, ch) => a + ch.charCodeAt(0), 0) * 137 % 10000;
     const seed = level.terrainSeed + (save.levelResults[levelId] ? dayVariation : 0);
 
     const grid = generateTerrain(level.gridSize.x, level.gridSize.y, seed, level.weather);
     const rng = new SeededRNG(seed);
     const sheep = spawnSheep(level, grid, rng);
     const collectibles = spawnCollectibles(level, grid, rng);
-    const obstacles = spawnObstacles(level, grid, rng);
+    const obstacles = spawnObstacles(level);
     const dog = createDogEntity({ x: 2, y: 2 }, save.unlockedSkills);
 
     const flockingParams = RANK_FLOCKING_PRESETS[level.rank] || RANK_FLOCKING_PRESETS.apprentice;
 
     // Apply skill bonuses to dog
-    const speedSkill = save.unlockedSkills.find(id => SKILL_TREE.find(s => s.id === id)?.effect.stat === 'speed');
     const barkRadSkill = save.unlockedSkills.find(id => SKILL_TREE.find(s => s.id === id)?.effect.stat === 'bark_radius');
     if (barkRadSkill) dog.barkRadius *= 1.25;
 
@@ -228,12 +239,12 @@ export const useMistStore = create<MistStore>((set, get) => ({
 
     const dog = createDogEntity({ x: 2, y: 2 }, save.unlockedSkills);
     const flockingParams = { ...RANK_FLOCKING_PRESETS.journeyman };
-    const constraints: Record<string, any> = {};
+    const constraints: Partial<LevelConstraints> = {};
     challenge.specialRules.forEach(rule => {
       if (rule.type === 'fast_sheep') flockingParams.speed *= (rule.value ?? 1.4);
       if (rule.type === 'low_stamina') constraints.staminaDrain = (rule.value ?? 0.6) * 16;
       if (rule.type === 'fog_always') dailyWeather = Weather.Foggy;
-      if (rule.type === 'mirrored') (dog as any)._mirrored = true;
+      if (rule.type === 'mirrored') (dog as DogEntity & { _mirrored?: boolean })._mirrored = true;
       if (rule.type === 'no_bark_limit') constraints.maxBarks = 0;
     });
 
@@ -249,6 +260,7 @@ export const useMistStore = create<MistStore>((set, get) => ({
         gridSize,
         objective: { type: 'herd_all', description: challenge.description },
         constraints,
+        discoveries: [],
       },
       grid,
       gridWidth: gridSize.x,
@@ -299,13 +311,14 @@ export const useMistStore = create<MistStore>((set, get) => ({
     const save = state.saveData;
     const speedSkill = save.unlockedSkills.find(id => SKILL_TREE.find(s => s.id === id)?.effect.stat === 'speed');
     if (speedSkill) speed *= 1.15;
-    // Stamina skill bonus (regen)
-    const regenSkill = get().saveData.unlockedSkills.find(id => SKILL_TREE.find(s => s.id === id)?.effect.stat === 'stamina');
-    if (regenSkill) dog.stamina = Math.min(STAMINA_MAX, dog.stamina + STAMINA_REGEN_RATE * 1.5 * dt);
+    // Stamina regen skill bonus (only while resting — no infinite stamina while running)
+    const regenValue = get().saveData.unlockedSkills
+      .map(id => SKILL_TREE.find(s => s.id === id)?.effect)
+      .find(e => e?.stat === 'stamina_regen')?.value;
 
     let dx = 0, dy = 0;
     // Support mirrored controls (daily challenge rule)
-    const isMirrored = (dog as any)._mirrored === true;
+    const isMirrored = (dog as DogEntity & { _mirrored?: boolean })._mirrored === true;
     switch (input.direction) {
       case 'up': dy = -speed; dog.facing = 'up'; break;
       case 'down': dy = speed; dog.facing = 'down'; break;
@@ -321,7 +334,8 @@ export const useMistStore = create<MistStore>((set, get) => ({
       dog.stamina = Math.max(0, dog.stamina - STAMINA_DRAIN_RATE * drainMult * dt);
     } else {
       dog.animFrame = 0;
-      dog.stamina = Math.min(STAMINA_MAX, dog.stamina + STAMINA_REGEN_RATE * dt);
+      const regenMult = regenValue ? 1 + regenValue / 100 : 1;
+      dog.stamina = Math.min(dog.staminaMax, dog.stamina + STAMINA_REGEN_RATE * regenMult * dt);
     }
 
     // Apply movement with collision
@@ -344,41 +358,38 @@ export const useMistStore = create<MistStore>((set, get) => ({
       }
     }
 
-    // Bark cooldown
+    // Bark cooldown — keep isBarking in sync so the bark window is exactly BARK_COOLDOWN long
     if (dog.barkCooldown > 0) dog.barkCooldown -= dt;
-    if (dog.barkCooldown <= -0.1) dog.isBarking = false;
+    dog.isBarking = dog.barkCooldown > 0;
 
     // --- Flocking Update ---
     const sheep = [...state.sheep];
     updateFlocking(sheep, dog, grid, gw, gh, state.flockingParams, dt);
 
     // --- Check Pen Entries ---
-    const { newlyPenned, count: newSheepInPen } = checkPenEntries(sheep, gw, gh);
+    const { count: newSheepInPen } = checkPenEntries(sheep, gw, gh);
 
     // --- Check Lost Sheep ---
-    const newlyLost = checkLostSheep(sheep, gw, gh);
+    checkLostSheep(sheep, gw, gh, dt);
 
     // --- Check Discoveries ---
     const collectibles = [...state.collectibles];
     const newDiscoveries: string[] = [...state.discoveriesThisLevel];
+    const spawnedParticles: Particle[] = [];
     for (const c of collectibles) {
       if (c.discovered) continue;
       const dist = Math.sqrt((dog.pos.x - c.pos.x) ** 2 + (dog.pos.y - c.pos.y) ** 2);
       if (dist < 1.2) {
         c.discovered = true;
         newDiscoveries.push(c.conceptKey);
-        // Persist discovery immediately (not just on level complete)
-        let save = get().saveData;
-        save = saveDiscovery(save, c.conceptKey);
-        if (c.conceptKey.startsWith('breed_')) {
-          save = saveBreedCatalog(save, c.conceptKey.replace('breed_', '') as any);
-        }
+        // Persist immediately (not just on level complete)
+        const save = recordCollectible(get().saveData, c);
+        set({ saveData: save });
         saveSave(save);
-        // Add sparkle particles
-        const particles: Particle[] = [];
+        // Sparkle particles (accumulated and applied with the frame's particle update below)
         for (let i = 0; i < 8; i++) {
           const angle = (i / 8) * Math.PI * 2;
-          particles.push({
+          spawnedParticles.push({
             id: `p_${Date.now()}_${i}`,
             pos: { ...c.pos },
             vel: { x: Math.cos(angle) * 2, y: Math.sin(angle) * 2 },
@@ -389,7 +400,6 @@ export const useMistStore = create<MistStore>((set, get) => ({
             particleType: ParticleType.Sparkle,
           });
         }
-        set(s => ({ particles: [...s.particles, ...particles] }));
       }
     }
 
@@ -402,6 +412,7 @@ export const useMistStore = create<MistStore>((set, get) => ({
         vel: { x: p.vel.x * 0.95, y: p.vel.y * 0.95 },
       }))
       .filter(p => p.life > 0);
+    particles.push(...spawnedParticles);
 
     // --- Weather Particles ---
     if (state.weather.current === Weather.Rainy || state.weather.current === Weather.Snowy) {
@@ -422,10 +433,13 @@ export const useMistStore = create<MistStore>((set, get) => ({
 
     // --- Check Level Complete ---
     const level = state.currentLevel;
-    const allPenned = newSheepInPen >= state.totalSheep;
+    const lostCount = sheep.filter(s => s.isLost).length;
+    // A lost sheep can never reach the pen — resolve the level once every sheep
+    // is either penned or lost (scoring 0 stars), so untimed levels can't soft-lock.
+    const allResolved = newSheepInPen + lostCount >= state.totalSheep;
     const timeUp = level.objective.timeLimit ? newTimer >= level.objective.timeLimit : false;
-    const tooManyLost = level.objective.maxLostSheep ? newlyLost.length > level.objective.maxLostSheep : false;
-    const isComplete = allPenned || timeUp || tooManyLost;
+    const tooManyLost = level.objective.maxLostSheep ? lostCount > level.objective.maxLostSheep : false;
+    const isComplete = allResolved || timeUp || tooManyLost;
 
     set({
       dog,
@@ -482,6 +496,7 @@ export const useMistStore = create<MistStore>((set, get) => ({
       case 'ArrowDown': case 's': case 'S': stillHeld = currentDir !== 'down'; break;
       case 'ArrowLeft': case 'a': case 'A': stillHeld = currentDir !== 'left'; break;
       case 'ArrowRight': case 'd': case 'D': stillHeld = currentDir !== 'right'; break;
+      default: return; // Non-direction keys (Space/Q/E…) must not stop the dog
     }
     if (stillHeld) return; // Another direction key still held
     set({ input: { ...state.input, direction: 'none' } });
@@ -498,10 +513,14 @@ export const useMistStore = create<MistStore>((set, get) => ({
     dog.isBarking = true;
     dog.barkCooldown = BARK_COOLDOWN;
 
-    // Bark cooldown skill reduction
+    // Bark cooldown skill reduction (value is a percentage, floor at 10% of base)
     const save = state.saveData;
-    const cdSkill = save.unlockedSkills.find(id => SKILL_TREE.find(s => s.id === id)?.effect.stat === 'bark_cooldown');
-    if (cdSkill) dog.barkCooldown *= 0.75;
+    for (const id of save.unlockedSkills) {
+      const effect = SKILL_TREE.find(s => s.id === id)?.effect;
+      if (effect?.stat === 'bark_cooldown' && effect.value) {
+        dog.barkCooldown *= Math.max(0.1, 1 - effect.value / 100);
+      }
+    }
 
     // Add bark particles
     const particles: Particle[] = [];
@@ -568,9 +587,9 @@ export const useMistStore = create<MistStore>((set, get) => ({
       set({
         currentDialog: {
           id: nextId,
-          speaker: (nextDialog as any).speaker ?? 'elder_bark',
+          speaker: nextDialog.speaker ?? 'elder_bark',
           text: nextDialog.text,
-          emotion: nextDialog.emotion as any,
+          emotion: nextDialog.emotion as DialogNode['emotion'],
           choices: nextDialog.choices,
           unlockConcept: nextDialog.unlockConcept,
         },
@@ -592,11 +611,7 @@ export const useMistStore = create<MistStore>((set, get) => ({
     const newDiscoveries = [...state.discoveriesThisLevel, collectible.conceptKey];
 
     // Update save
-    let save = state.saveData;
-    save = saveDiscovery(save, collectible.conceptKey);
-    if (collectible.conceptKey.startsWith('breed_')) {
-      save = saveBreedCatalog(save, collectible.conceptKey.replace('breed_', '') as any);
-    }
+    const save = recordCollectible(state.saveData, collectible);
     saveSave(save);
 
     set({
@@ -633,11 +648,21 @@ export const useMistStore = create<MistStore>((set, get) => ({
       newDiscoveries: state.discoveriesThisLevel,
     };
 
-    // Save result
+    // Save result — daily challenges record separately so they don't pollute
+    // campaign stars / level counts / unlocked-level tracking
     let save = state.saveData;
-    save = saveLevelResult(save, result);
-    for (const d of state.discoveriesThisLevel) {
-      save = saveDiscovery(save, d);
+    if (level.id === 'daily') {
+      const daily = generateDailyChallenge();
+      const prevBest = save.dailyChallenges[daily.date]?.bestTime ?? Infinity;
+      save = saveDailyChallenge(save, {
+        ...daily,
+        completed: stars >= 1 && state.sheepInPen >= state.totalSheep,
+        stars,
+        bestTime: Math.min(prevBest, state.timer),
+      });
+    } else {
+      save = saveLevelResult(save, result);
+      // Pickups were already persisted live via recordCollectible — nothing to redo here.
     }
     saveSave(save);
 
@@ -663,7 +688,7 @@ export const useMistStore = create<MistStore>((set, get) => ({
     const skill = SKILL_TREE.find(s => s.id === skillId);
     if (!skill || !canUnlockSkill(skillId, state.saveData.unlockedSkills, state.saveData.skillPoints)) return;
 
-    let save = unlockSkill(state.saveData, skillId, skill.cost);
+    const save = unlockSkill(state.saveData, skillId, skill.cost);
     saveSave(save);
     set({ saveData: save });
   },

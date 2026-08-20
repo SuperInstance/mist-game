@@ -116,7 +116,8 @@ export interface DogEntity {
   pos: Vec2;
   vel: Vec2;
   facing: 'up' | 'down' | 'left' | 'right';
-  stamina: number; // 0-100
+  stamina: number; // current stamina
+  staminaMax: number; // max stamina (skill-boostable)
   barkRadius: number;
   barkCooldown: number;
   isBarking: boolean;
@@ -376,7 +377,7 @@ export interface SkillNode {
 
 export interface SkillEffect {
   type: 'unlock_ability' | 'stat_boost' | 'passive';
-  stat?: 'stamina' | 'speed' | 'bark_radius' | 'bark_cooldown' | 'sheep_calm_rate' | 'visibility';
+  stat?: 'stamina_max' | 'stamina_regen' | 'speed' | 'bark_radius' | 'bark_cooldown' | 'sheep_calm_rate' | 'visibility';
   value?: number;
   ability?: DogAbility;
   description: string;
@@ -418,6 +419,8 @@ export interface FarmUpgrade {
   cost: number;
   unlocked: boolean;
   position: Vec2;
+  /** Optional AI concept this upgrade connects to (shown when owned). */
+  aiConcept?: string;
 }
 
 // --- Daily Challenge ---
@@ -456,6 +459,8 @@ export interface LevelResult {
   discoveriesFound: number;
   personalBest: boolean;
   newDiscoveries: string[];
+  /** True once a perfect herd (all sheep) has been recorded for this level — prevents replay farming. */
+  wasPerfect?: boolean;
 }
 
 export const STAR_CRITERIA = {

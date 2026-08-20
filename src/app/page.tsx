@@ -1,21 +1,20 @@
 'use client';
 
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useMistStore } from '@/lib/mist/engine';
-import { LEVELS, isLevelUnlocked, getLevelsForRank, getLevelById } from '@/lib/mist/levels';
-import { SKILL_TREE, canUnlockSkill, getSkillsForRank } from '@/lib/mist/skills';
+import { LEVELS, isLevelUnlocked, getLevelsForRank } from '@/lib/mist/levels';
+import { canUnlockSkill, getSkillsForRank } from '@/lib/mist/skills';
 import { ALL_STICKERS, ALL_DISCOVERIES, BREED_INFO, ALL_FARM_UPGRADES, getCollectionProgress } from '@/lib/mist/collections';
 import { generateDailyChallenge } from '@/lib/mist/daily';
-import { RANK_ORDER, RANK_COLORS, RANK_LABELS, Rank, TileType, Weather, TILE_SIZE, DogAbility, StickerRarity, SeededRNG, SheepBreed } from '@/lib/mist/types';
+import { RANK_ORDER, RANK_COLORS, RANK_LABELS, TileType, TileVariant, Weather, TILE_SIZE, StickerRarity, SeededRNG, SheepBreed, SheepEntity, FarmUpgrade, Direction } from '@/lib/mist/types';
 import { spawnSheep, generateTerrain } from '@/lib/mist/procedural';
 import { DEFAULT_FLOCKING, updateFlocking } from '@/lib/mist/flocking';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { TooltipProvider } from '@/components/ui/tooltip';
 
 // ============================================================
 // TILE COLORS — Rich voxel-style palette
@@ -63,9 +62,11 @@ export default function MistGame() {
   const lastTimeRef = useRef<number>(0);
   const [isClient, setIsClient] = useState(false);
   const [mobileDir, setMobileDir] = useState<string>('none');
+  const lastMobileDirRef = useRef<Direction>('none');
 
   // Init on mount
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- canonical hydration guard for client-only game
     setIsClient(true);
     store.init();
   }, []);
@@ -82,11 +83,20 @@ export default function MistGame() {
       const dt = Math.min((time - lastTimeRef.current) / 1000, 0.05); // Cap at 50ms
       lastTimeRef.current = time;
 
-      // Combine keyboard + mobile input
+      // Combine keyboard + mobile input. Touch release must CLEAR the last
+      // touch direction (otherwise the dog keeps walking forever) — but never
+      // override a keyboard direction that is still being held.
       const state = useMistStore.getState();
-      const dir = state.input.direction !== 'none' ? state.input.direction : (mobileDir !== 'none' ? mobileDir as any : 'none');
-      if (dir !== 'none' && state.input.direction === 'none') {
-        useMistStore.setState({ input: { ...state.input, direction: dir as any } });
+      if (mobileDir !== 'none') {
+        if (state.input.direction !== mobileDir) {
+          useMistStore.setState({ input: { ...state.input, direction: mobileDir as Direction } });
+        }
+        lastMobileDirRef.current = mobileDir as Direction;
+      } else if (lastMobileDirRef.current !== 'none') {
+        if (state.input.direction === lastMobileDirRef.current) {
+          useMistStore.setState({ input: { ...state.input, direction: 'none' } });
+        }
+        lastMobileDirRef.current = 'none';
       }
 
       state.updateGame(dt);
@@ -136,7 +146,7 @@ export default function MistGame() {
         <AnimatePresence mode="wait">
           {store.screen === 'title' && <TitleScreen key="title" />}
           {store.screen === 'level_select' && <LevelSelectScreen key="levels" />}
-          {store.screen === 'game' && <GameScreen key="game" canvasRef={canvasRef} mobileDir={mobileDir} setMobileDir={setMobileDir} />}
+          {store.screen === 'game' && <GameScreen key="game" canvasRef={canvasRef} setMobileDir={setMobileDir} />}
           {store.screen === 'level_complete' && <LevelCompleteScreen key="complete" />}
           {store.screen === 'skill_tree' && <SkillTreeScreen key="skills" />}
           {store.screen === 'collection_book' && <CollectionScreen key="collection" />}
@@ -351,17 +361,16 @@ function LevelSelectScreen() {
 // ============================================================
 // GAME SCREEN — The actual gameplay
 // ============================================================
-function GameScreen({ canvasRef, mobileDir, setMobileDir }: { canvasRef: React.RefObject<HTMLDivElement | null>; mobileDir: string; setMobileDir: (d: string) => void }) {
+function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HTMLDivElement | null>; setMobileDir: (d: string) => void }) {
   const store = useMistStore();
-  const { grid, gridWidth, gridHeight, dog, sheep, collectibles, obstacles, particles,
-    timer, barksUsed, sheepInPen, totalSheep, sheepLost, isPaused, isComplete,
+  const { grid, gridWidth, gridHeight, dog, sheep, collectibles, particles,
+    timer, barksUsed, sheepInPen, totalSheep, sheepLost, isPaused,
     currentLevel, currentDialog, weather, activeTutorial, discoveriesThisLevel } = store;
 
   if (!grid.length || !dog || !currentLevel) return <div className="flex-1 flex items-center justify-center text-white">Loading...</div>;
 
   const timeLimit = currentLevel.objective.timeLimit;
   const maxBarks = currentLevel.constraints.maxBarks;
-  const allDiscovered = discoveriesThisLevel.length >= currentLevel.discoveries.length;
 
   return (
     <motion.div
@@ -688,7 +697,7 @@ function GameScreen({ canvasRef, mobileDir, setMobileDir }: { canvasRef: React.R
 // DIALOG OVERLAY
 // ============================================================
 function DialogOverlay() {
-  const { currentDialog, advanceDialog, dialogHistory } = useMistStore();
+  const { currentDialog, advanceDialog } = useMistStore();
   if (!currentDialog) return null;
 
   const emotionIcons: Record<string, string> = {
@@ -755,13 +764,13 @@ function DialogOverlay() {
 // ============================================================
 function LevelCompleteScreen() {
   const store = useMistStore();
-  const { currentLevel, timer, sheepInPen, totalSheep, barksUsed, discoveriesThisLevel, currentDialog, saveData, isComplete } = store;
+  const { currentLevel, timer, sheepInPen, totalSheep, discoveriesThisLevel, currentDialog, saveData } = store;
 
   if (!currentLevel) return null;
 
-  const result = saveData.levelResults[currentLevel.id];
-  const stars = result?.stars ?? 0;
   const isDaily = currentLevel.id === 'daily';
+  const result = isDaily ? saveData.dailyChallenges[generateDailyChallenge().date] : saveData.levelResults[currentLevel.id];
+  const stars = result?.stars ?? 0;
 
   return (
     <motion.div
@@ -1120,8 +1129,8 @@ function DailyChallengeScreen() {
 // SANDBOX SCREEN
 // ============================================================
 function SandboxScreen() {
-  const { setScreen, sandboxParams, setSandboxParam, saveData } = useMistStore();
-  const [sheepEntities, setSheepEntities] = useState<any[]>([]);
+  const { setScreen, sandboxParams, setSandboxParam } = useMistStore();
+  const [sheepEntities, setSheepEntities] = useState<SheepEntity[]>([]);
   const [running, setRunning] = useState(false);
   const animRef = useRef<number>(0);
 
@@ -1138,8 +1147,8 @@ function SandboxScreen() {
       obstacles: [],
       discoveries: [],
       objective: { type: 'herd_all', description: '' },
-      dialogIntro: { id: 's', speaker: 'narrator' as any, text: '' },
-      dialogOutro: { id: 's', speaker: 'narrator' as any, text: '' },
+      dialogIntro: { id: 's', speaker: 'narrator', text: '' },
+      dialogOutro: { id: 's', speaker: 'narrator', text: '' },
       parentLayerContent: { title: '', conceptName: '', whatHappened: '', aiConnection: '', tryAtHome: '', ageAppropriate: '' },
     }, grid, rng);
 
@@ -1158,17 +1167,19 @@ function SandboxScreen() {
       // Simple flocking update for sandbox using real boids
       setSheepEntities(prev => {
         const updated = [...prev];
+        // Read params live so slider changes apply without restarting the loop
+        const { separation, alignment, cohesion } = useMistStore.getState().sandboxParams;
         const flockParams = {
           ...DEFAULT_FLOCKING,
-          separation: sandboxParams.separation,
-          alignment: sandboxParams.alignment,
-          cohesion: sandboxParams.cohesion,
+          separation,
+          alignment,
+          cohesion,
         };
         // Build a fake grid (all walkable)
         const fakeGrid = Array.from({ length: 12 }, () =>
-          Array.from({ length: 16 }, () => ({ type: TileType.Grass, variant: 'a' as any, walkable: true, swimable: false, elevation: 0 }))
+          Array.from({ length: 16 }, () => ({ type: TileType.Grass, variant: TileVariant.A, walkable: true, swimable: false, elevation: 0 }))
         );
-        updateFlocking(updated, null as any, fakeGrid, 16, 12, flockParams, dt);
+        updateFlocking(updated, null, fakeGrid, 16, 12, flockParams, dt);
         // Clamp positions
         for (const s of updated) {
           s.pos.x = Math.max(0.5, Math.min(15.5, s.pos.x + s.vel.x * dt));
@@ -1217,7 +1228,7 @@ function SandboxScreen() {
               <input type="range" min="0" max="5" step="0.1" value={sandboxParams.alignment}
                 onChange={e => setSandboxParam('alignment', parseFloat(e.target.value))}
                 className="w-full mt-1" />
-              <p className="text-white/40 text-xs">How much sheep match their neighbors' direction</p>
+              <p className="text-white/40 text-xs">How much sheep match their neighbors&apos; direction</p>
             </CardContent>
           </Card>
           <Card className="bg-white/5 border-white/10">
@@ -1247,7 +1258,7 @@ function SandboxScreen() {
         {/* Sandbox canvas */}
         {sheepEntities.length > 0 && (
           <div className="relative w-full overflow-hidden rounded-xl border border-white/10" style={{ aspectRatio: '16/12', background: '#7CB342' }}>
-            {sheepEntities.map((s: any, i: number) => (
+            {sheepEntities.map((s: SheepEntity, i: number) => (
               <motion.div
                 key={i}
                 className="absolute rounded-full"
@@ -1277,7 +1288,7 @@ function SettingsScreen() {
   const { setScreen, saveData } = useMistStore();
   const store = useMistStore();
 
-  const updateSetting = (key: string, value: any) => {
+  const updateSetting = (key: string, value: boolean | number) => {
     const newSave = { ...store.saveData, [key]: value };
     if (typeof window !== 'undefined') localStorage.setItem('mist_save_data', JSON.stringify(newSave));
     useMistStore.setState({ saveData: newSave });
@@ -1387,7 +1398,7 @@ function FarmScreen() {
         <p className="text-amber-200/60 text-sm mb-4">As you complete levels and find discoveries, you unlock farm upgrades. Each one ties back to an AI concept you learned!</p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {ALL_FARM_UPGRADES.map((upgrade: any) => {
+          {ALL_FARM_UPGRADES.map((upgrade: FarmUpgrade) => {
             const owned = saveData.farmUpgrades.includes(upgrade.id);
             return (
               <Card key={upgrade.id} className={`${owned ? 'bg-amber-900/30 border-amber-500/30' : 'bg-black/20 border-white/10'}`}>
