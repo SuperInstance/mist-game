@@ -3,13 +3,13 @@
 
 import { create } from 'zustand';
 import { CellType, LevelNames } from './types';
-import type { Position, Teaching, WorldCell, WorldDef, SheepEntity, Direction, SeasonConfig, Quest } from './types';
+import type { Position, Teaching, WorldDef, SheepEntity, Direction, SeasonConfig } from './types';
 import { allWorlds, getWorldById } from './worlds';
 import { getTeachingById } from './teachings';
-import { getDiscoveryById, allDiscoveries } from './discoveries';
+import { getDiscoveryById } from './discoveries';
 import { allStickers } from './stickers';
 import { getQuestById, getQuestsForWorld } from './quests';
-import { initSheepEntities, updateFlocking, computeBark, revealFog, dirToDelta, getTimeOfDay } from './engine';
+import { initSheepEntities, updateFlocking, computeBark, revealFog } from './engine';
 
 // ─── Trigger mappings ──────────────────────────────────────────────────
 

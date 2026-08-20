@@ -1,6 +1,6 @@
 // ============================================================// MIST — Level Definitions with Spiral Curriculum// Each AI concept revisited deeper across ranks// ============================================================
 
-import { LevelDef, Rank, SheepBreed, Weather, ObstacleType, CollectibleType } from './types';
+import { LevelDef, Rank, SheepBreed, Weather, ObstacleType, CollectibleType, DialogNode } from './types';
 
 export const LEVELS: LevelDef[] = [
   // ========================================
@@ -342,7 +342,7 @@ export const LEVELS: LevelDef[] = [
       { type: ObstacleType.CrumblingWall, pos: { x: 10, y: 8 } },
     ],
     weather: Weather.Cloudy,
-    unlockRequirement: { rank: Rank.Journeyman, index: 1, stars: 2 },
+    unlockRequirement: { rank: Rank.Journeyman, index: 2, stars: 2 },
     dialogIntro: {
       id: 'jrn-3-intro',
       speaker: 'elder_bark',
@@ -704,8 +704,8 @@ export const LEVELS: LevelDef[] = [
     obstacles: [],
     objective: { type: 'herd_all', timeLimit: 180, description: 'Herd all 18 sheep representing all 12 breeds into the pen within 3 minutes. Limited barks — make each one count!' },
     discoveries: [
-      { type: 'concept_page' as any, conceptKey: 'ensemble_methods', posHint: 'center' },
-      { type: 'sheep_catalog' as any, conceptKey: 'breed_romanov', posHint: 'corner' },
+      { type: CollectibleType.SheepCatalog, conceptKey: 'breed_wooly', posHint: 'center' },
+      { type: CollectibleType.SheepCatalog, conceptKey: 'breed_dorper', posHint: 'corner' },
     ],
     dialogIntro: { id: 'eld-3-intro', speaker: 'elder_bark', text: 'This is it, pup. The Grand Gathering! Every breed, every personality, one perfect herd. This is what ensemble methods are all about — many different voices creating one beautiful harmony. Show me everything you have learned!', emotion: 'proud' },
     dialogOutro: { id: 'eld-3-outro', speaker: 'elder_bark', text: 'Magnificent! You have mastered the art of herding — and along the way, you have learned the fundamental patterns that power all of artificial intelligence. From data points to neural networks, from search to generative AI... you now understand them all. You are a true Elder Shepherd!', emotion: 'proud' },
@@ -715,7 +715,7 @@ export const LEVELS: LevelDef[] = [
 ];
 
 // Dialog tree extensions
-export const DIALOG_TREE: Record<string, { text: string; emotion?: string; unlockConcept?: string; nextId?: string; choices?: { text: string; nextId: string }[] }> = {
+export const DIALOG_TREE: Record<string, { text: string; speaker?: DialogNode['speaker']; emotion?: DialogNode['emotion']; unlockConcept?: string; nextId?: string; choices?: { text: string; nextId: string }[] }> = {
   'app-1-intro-2': {
     text: 'That\'s the spirit! Remember: get near the sheep, face the pen, and bark. They\'ll move away from you — use that to guide them! The pen is the fenced area to the southeast.',
     emotion: 'encouraging',
@@ -760,11 +760,6 @@ export function isLevelUnlocked(levelId: string, levelResults: Record<string, { 
   const level = getLevelById(levelId);
   if (!level) return false;
   if (level.rank === 'apprentice' && level.index === 1) return true;
-  // Handle starsRequired field
-  if ((level as any).starsRequired) {
-    const sr = (level as any).starsRequired as { level: string; stars: number };
-    return (levelResults[sr.level]?.stars ?? 0) >= sr.stars;
-  }
   if (!level.unlockRequirement) {
     // If no specific requirement, just check if previous level exists and has been attempted
     const idx = LEVELS.findIndex(l => l.id === levelId);

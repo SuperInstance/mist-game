@@ -4,7 +4,7 @@
 // Kids don't read about emergence — they SEE it.
 // ============================================================
 
-import { Vec2, SheepEntity, DogEntity, DogAbility, Tile, TileType, BARK_BASE_RADIUS, SEPARATION_RADIUS, ALIGNMENT_RADIUS, COHESION_RADIUS, SHEEP_BASE_SPEED, FLOCK_DETECT_RADIUS } from './types';
+import { Vec2, SheepEntity, DogEntity, DogAbility, Tile, BARK_BASE_RADIUS, SEPARATION_RADIUS, SHEEP_BASE_SPEED, FLOCK_DETECT_RADIUS } from './types';
 
 export interface FlockingParams {
   separation: number;  // Avoid crowding neighbors (1.5 default)
@@ -92,7 +92,7 @@ function clampVec(v: Vec2, maxLen: number): Vec2 {
 
 export function updateFlocking(
   sheep: SheepEntity[],
-  dog: DogEntity,
+  dog: DogEntity | null,
   grid: Tile[][],
   gridWidth: number,
   gridHeight: number,
@@ -168,20 +168,22 @@ export function updateFlocking(
     }
 
     // 4. DOG FEAR — flee from dog
-    const dogDist = vec2Dist(s.pos, dog.pos);
-    if (dogDist < BARK_BASE_RADIUS * 2 && dogDist > 0) {
-      const awayFromDog = vec2Norm(vec2Sub(s.pos, dog.pos));
-      const fearStrength = fear * (1 - dogDist / (BARK_BASE_RADIUS * 2));
-      force = vec2Add(force, vec2Scale(awayFromDog, fearStrength));
+    if (dog) {
+      const dogDist = vec2Dist(s.pos, dog.pos);
+      if (dogDist < BARK_BASE_RADIUS * 2 && dogDist > 0) {
+        const awayFromDog = vec2Norm(vec2Sub(s.pos, dog.pos));
+        const fearStrength = fear * (1 - dogDist / (BARK_BASE_RADIUS * 2));
+        force = vec2Add(force, vec2Scale(awayFromDog, fearStrength));
+      }
     }
 
     // 5. BARK INFLUENCE — directional push from bark
-    if (dog.isBarking && dog.barkCooldown <= 0) {
+    if (dog && dog.isBarking) {
       const barkDist = vec2Dist(s.pos, dog.pos);
       if (barkDist < BARK_BASE_RADIUS && barkDist > 0) {
         let barkDir: Vec2;
         // Guide bark pushes sheep in dog's facing direction
-        if (dog.abilities.includes(DogAbility.GuideBark) || !dog.activeAbility || dog.activeAbility === DogAbility.GuideBark) {
+        if (!dog.activeAbility || dog.activeAbility === DogAbility.GuideBark) {
           const facingDir: Record<string, Vec2> = {
             up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 },
           };
@@ -221,8 +223,6 @@ export function updateFlocking(
     }
 
     // 7. TERRAIN AVOIDANCE — avoid water, fences, rocks
-    const tileX = Math.round(s.pos.x);
-    const tileY = Math.round(s.pos.y);
     const lookAhead: Vec2[] = [
       { x: s.pos.x + 1, y: s.pos.y },
       { x: s.pos.x - 1, y: s.pos.y },
@@ -335,7 +335,7 @@ export function checkLostSheep(
   sheep: SheepEntity[],
   gridWidth: number,
   gridHeight: number,
-  lostThreshold: number = 15
+  dt: number
 ): SheepEntity[] {
   const newlyLost: SheepEntity[] = [];
   const margin = 1.5;
@@ -345,7 +345,8 @@ export function checkLostSheep(
     const atEdge = s.pos.x < margin || s.pos.x > gridWidth - 1 - margin ||
                    s.pos.y < margin || s.pos.y > gridHeight - 1 - margin;
     if (atEdge) {
-      s.energy = Math.max(0, s.energy - 2);
+      // Drain energy over time (frame-rate independent) — exhausted sheep go lost
+      s.energy = Math.max(0, s.energy - 30 * dt);
       if (s.energy <= 0) {
         s.isLost = true;
         newlyLost.push(s);

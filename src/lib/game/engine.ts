@@ -1,7 +1,7 @@
 // MIST Game Engine — Flocking AI, Pathfinding, Day/Night, Particles
 // Core simulation systems that make the world feel alive
 
-import type { Position, SheepEntity, Direction, WorldDef, TimeOfDay, ParticleConfig, CellType } from './types';
+import type { Position, SheepEntity, Direction, WorldDef, TimeOfDay, ParticleConfig } from './types';
 
 // ═══════════════════════════════════════════════════════════════
 // FLOCKING AI — Boids-inspired sheep behavior

@@ -1,7 +1,7 @@
 // MIST Game Engine — Quest System
 // Challenges and objectives within each world
 
-import type { Quest, DialogStep } from './types';
+import type { Quest } from './types';
 
 // ── Farm Quests (Pattern Recognition) ─────────────────────────
 

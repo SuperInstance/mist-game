@@ -7,17 +7,12 @@ import {
   Tile, TileType, TileVariant, Vec2, SeededRNG,
   LevelDef, SheepEntity, CollectibleEntity, ObstacleEntity,
   SheepBreed, SheepPersonality, Weather, Season,
-  MAX_GRID_WIDTH, MAX_GRID_HEIGHT, FLOCK_DETECT_RADIUS,
 } from './types';
 
 // --- Terrain Generation ---
 
-function createBaseTile(variant: TileVariant = TileVariant.A): Tile {
-  return { type: TileType.Grass, variant, elevation: 0, walkable: true, swimable: false };
-}
-
-function makeTile(type: TileType, walkable: boolean, swimable = false, elevation = 0, variant?: TileVariant): Tile {
-  const v = variant ?? (['a', 'b', 'c', 'd'] as TileVariant[])[Math.floor(Math.random() * 4)];
+function makeTile(type: TileType, walkable: boolean, swimable = false, elevation = 0, variant?: TileVariant, rng?: SeededRNG): Tile {
+  const v = variant ?? (['a', 'b', 'c', 'd'] as TileVariant[])[rng ? rng.nextInt(0, 3) : Math.floor(Math.random() * 4)];
   return { type, variant: v, elevation, walkable, swimable };
 }
 
@@ -56,17 +51,17 @@ export function generateTerrain(
         // Corners are dense trees/rocks — natural borders
         grid[y][x] = makeTile(
           rng.nextBool(0.6) ? TileType.Tree : TileType.Rock,
-          false, false, Math.round(e * 3)
+          false, false, Math.round(e * 3), undefined, rng
         );
       } else if (isEdge) {
         // Edges have mix of trees, bushes, and some gaps
         const roll = rng.next();
         if (roll < 0.35) {
-          grid[y][x] = makeTile(TileType.Tree, false, false, Math.round(e * 3));
+          grid[y][x] = makeTile(TileType.Tree, false, false, Math.round(e * 3), undefined, rng);
         } else if (roll < 0.55) {
-          grid[y][x] = makeTile(TileType.Bush, false, false, Math.round(e * 3));
+          grid[y][x] = makeTile(TileType.Bush, false, false, Math.round(e * 3), undefined, rng);
         } else if (roll < 0.65 && weather === Weather.Foggy) {
-          grid[y][x] = makeTile(TileType.Fog, true, false, 0);
+          grid[y][x] = makeTile(TileType.Fog, true, false, 0, undefined, rng);
         } else {
           grid[y][x] = makeTileFromElevation(e, rng, weather);
         }
@@ -95,36 +90,36 @@ function makeTileFromElevation(e: number, rng: SeededRNG, weather: Weather): Til
   if (e < 0.25) {
     // Low areas
     if (weather === Weather.Snowy && rng.nextBool(0.3)) {
-      return makeTile(TileType.Ice, true, false, 0);
+      return makeTile(TileType.Ice, true, false, 0, undefined, rng);
     }
     if (weather === Weather.Rainy && rng.nextBool(0.4)) {
-      return makeTile(TileType.Mud, true, false, 0);
+      return makeTile(TileType.Mud, true, false, 0, undefined, rng);
     }
     const roll = rng.next();
-    if (roll < 0.3) return makeTile(TileType.Dirt, true, false, 0);
-    if (roll < 0.5) return makeTile(TileType.Clover, true, false, 0);
-    return makeTile(TileType.Grass, true, false, 0);
+    if (roll < 0.3) return makeTile(TileType.Dirt, true, false, 0, undefined, rng);
+    if (roll < 0.5) return makeTile(TileType.Clover, true, false, 0, undefined, rng);
+    return makeTile(TileType.Grass, true, false, 0, undefined, rng);
   } else if (e < 0.5) {
     // Mid-low
     const roll = rng.next();
-    if (roll < 0.15) return makeTile(TileType.Flowers, true, false, 0);
-    if (roll < 0.3) return makeTile(TileType.TallGrass, true, false, 1);
-    if (roll < 0.4) return makeTile(TileType.Clover, true, false, 0);
-    return makeTile(TileType.Grass, true, false, 0);
+    if (roll < 0.15) return makeTile(TileType.Flowers, true, false, 0, undefined, rng);
+    if (roll < 0.3) return makeTile(TileType.TallGrass, true, false, 1, undefined, rng);
+    if (roll < 0.4) return makeTile(TileType.Clover, true, false, 0, undefined, rng);
+    return makeTile(TileType.Grass, true, false, 0, undefined, rng);
   } else if (e < 0.75) {
     // Mid-high
     const roll = rng.next();
-    if (roll < 0.1) return makeTile(TileType.Path, true, false, 1);
-    if (roll < 0.2) return makeTile(TileType.TallGrass, true, false, 1);
-    if (roll < 0.3 && rng.nextBool(0.3)) return makeTile(TileType.Bush, false, false, 2);
-    return makeTile(TileType.Grass, true, false, 1);
+    if (roll < 0.1) return makeTile(TileType.Path, true, false, 1, undefined, rng);
+    if (roll < 0.2) return makeTile(TileType.TallGrass, true, false, 1, undefined, rng);
+    if (roll < 0.3 && rng.nextBool(0.3)) return makeTile(TileType.Bush, false, false, 2, undefined, rng);
+    return makeTile(TileType.Grass, true, false, 1, undefined, rng);
   } else {
     // High areas — rocky
     const roll = rng.next();
-    if (roll < 0.25) return makeTile(TileType.Stone, false, false, 2);
-    if (roll < 0.4) return makeTile(TileType.Rock, false, false, 3);
-    if (roll < 0.5) return makeTile(TileType.Dirt, true, false, 2);
-    return makeTile(TileType.Grass, true, false, 1);
+    if (roll < 0.25) return makeTile(TileType.Stone, false, false, 2, undefined, rng);
+    if (roll < 0.4) return makeTile(TileType.Rock, false, false, 3, undefined, rng);
+    if (roll < 0.5) return makeTile(TileType.Dirt, true, false, 2, undefined, rng);
+    return makeTile(TileType.Grass, true, false, 1, undefined, rng);
   }
 }
 
@@ -134,10 +129,10 @@ function addWindingPath(grid: Tile[][], width: number, height: number, rng: Seed
 
   while (y < height - 3) {
     if (y >= 0 && y < height && x >= 0 && x < width) {
-      grid[y][x] = makeTile(TileType.Path, true, false, 0, TileVariant.A);
+      grid[y][x] = makeTile(TileType.Path, true, false, 0, TileVariant.A, rng);
       // Widen path occasionally
       if (rng.nextBool(0.4) && x + 1 < width) {
-        grid[y][x + 1] = makeTile(TileType.Path, true, false, 0, TileVariant.B);
+        grid[y][x + 1] = makeTile(TileType.Path, true, false, 0, TileVariant.B, rng);
       }
     }
     y += 1;
@@ -170,10 +165,10 @@ function addWaterFeatures(grid: Tile[][], elevationMap: number[][], width: numbe
       const py = lowestY + dy;
       if (px > 2 && px < width - 2 && py > 2 && py < height - 2) {
         if (Math.abs(dx) + Math.abs(dy) <= pondSize) {
-          grid[py][px] = makeTile(TileType.Water, false, true, 0);
+          grid[py][px] = makeTile(TileType.Water, false, true, 0, undefined, rng);
         } else if (Math.abs(dx) + Math.abs(dy) === pondSize + 1) {
           // Banks around pond
-          grid[py][px] = makeTile(TileType.Dirt, true, false, 0);
+          grid[py][px] = makeTile(TileType.Dirt, true, false, 0, undefined, rng);
         }
       }
     }
@@ -189,16 +184,16 @@ function clearPenArea(grid: Tile[][], width: number, height: number) {
       const y = penY + dy;
       if (y < height && x < width) {
         if (dy === 0 || dy === 3 || dx === 0 || dx === 4) {
-          grid[y][x] = makeTile(TileType.Fence, false, false, 0);
+          grid[y][x] = makeTile(TileType.Fence, false, false, 0, TileVariant.A);
         } else {
-          grid[y][x] = makeTile(TileType.PenFloor, true, false, 0);
+          grid[y][x] = makeTile(TileType.PenFloor, true, false, 0, TileVariant.A);
         }
       }
     }
   }
   // Gate opening
   if (penY + 1 < height) {
-    grid[penY][penX + 2] = makeTile(TileType.Gate, true, false, 0);
+    grid[penY][penX + 2] = makeTile(TileType.Gate, true, false, 0, TileVariant.A);
   }
 }
 
@@ -206,7 +201,7 @@ function clearSpawnArea(grid: Tile[][], width: number, height: number) {
   for (let y = 1; y < 4; y++) {
     for (let x = 1; x < 5; x++) {
       if (y < height && x < width) {
-        grid[y][x] = makeTile(TileType.Grass, true, false, 0);
+        grid[y][x] = makeTile(TileType.Grass, true, false, 0, TileVariant.A);
       }
     }
   }
@@ -335,9 +330,7 @@ export function spawnCollectibles(
 }
 
 export function spawnObstacles(
-  level: LevelDef,
-  grid: Tile[][],
-  rng: SeededRNG
+  level: LevelDef
 ): ObstacleEntity[] {
   return level.obstacles.map((ob, i) => ({
     id: `obstacle_${i}`,
@@ -365,10 +358,7 @@ export function isTileInPen(x: number, y: number, gridWidth: number, gridHeight:
 }
 
 // --- Weather Particles ---
-export function createWeatherParticles(weather: Weather, gridWidth: number, gridHeight: number, dt: number): never[] {
-  // Simplified — actual particle spawning handled in engine
-  return [] as never[];
-}
+// (Actual particle spawning is handled live in the engine's update loop.)
 
 // --- Season from Level Index ---
 export function getSeasonForLevel(rank: string, index: number): Season {
