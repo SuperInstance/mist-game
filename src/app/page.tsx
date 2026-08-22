@@ -29,6 +29,8 @@ import QuestCard from '@/components/mist/QuestCard';
 import MistStatus from '@/components/mist/MistStatus';
 import MistTitleScreen from '@/components/mist/TitleScreen';
 import { STORY, paperPanel, paperButton, honeyButton, FONT_STORY } from '@/components/mist/tokens';
+// The Lab — expanded sandbox (experiment workbench)
+import LabScreen from '@/components/mist/lab/LabScreen';
 
 // ============================================================
 // TILE COLORS — Rich voxel-style palette
@@ -181,7 +183,7 @@ export default function MistGame() {
           {store.screen === 'skill_tree' && <SkillTreeScreen key="skills" />}
           {store.screen === 'collection_book' && <CollectionScreen key="collection" />}
           {store.screen === 'daily_challenge' && <DailyChallengeScreen key="daily" />}
-          {store.screen === 'sandbox' && <SandboxScreen key="sandbox" />}
+          {store.screen === 'sandbox' && <LabScreen key="sandbox" />}
           {store.screen === 'settings' && <SettingsScreen key="settings" />}
           {store.screen === 'farm' && <FarmScreen key="farm" />}
         </AnimatePresence>
@@ -1122,162 +1124,6 @@ function DailyChallengeScreen() {
           <Button variant="ghost" onClick={() => setScreen('title')} className="mt-3 text-amber-600">← Back</Button>
         </CardContent>
       </Card>
-    </motion.div>
-  );
-}
-
-// ============================================================
-// SANDBOX SCREEN
-// ============================================================
-function SandboxScreen() {
-  const { setScreen, sandboxParams, setSandboxParam } = useMistStore();
-  const [sheepEntities, setSheepEntities] = useState<SheepEntity[]>([]);
-  const [running, setRunning] = useState(false);
-  const animRef = useRef<number>(0);
-
-  const startSandbox = () => {
-    const rng = new SeededRNG(999);
-    const grid = generateTerrain(16, 12, 999, sandboxParams.weather);
-    const s = spawnSheep({
-      ...LEVELS[1],
-      sheepCount: sandboxParams.sheepCount,
-      sheepBreeds: Object.values(SheepBreed),
-      terrainSeed: 999,
-      weather: sandboxParams.weather,
-      gridSize: { x: 16, y: 12 },
-      obstacles: [],
-      discoveries: [],
-      objective: { type: 'herd_all', description: '' },
-      dialogIntro: { id: 's', speaker: 'narrator', text: '' },
-      dialogOutro: { id: 's', speaker: 'narrator', text: '' },
-      parentLayerContent: { title: '', conceptName: '', whatHappened: '', aiConnection: '', tryAtHome: '', ageAppropriate: '' },
-    }, grid, rng);
-
-    setSheepEntities(s);
-    setRunning(true);
-  };
-
-  useEffect(() => {
-    if (!running || sheepEntities.length === 0) return;
-
-    let lastT = performance.now();
-    const loop = (time: number) => {
-      const dt = Math.min((time - lastT) / 1000, 0.05);
-      lastT = time;
-
-      // Simple flocking update for sandbox using real boids
-      setSheepEntities(prev => {
-        const updated = [...prev];
-        // Read params live so slider changes apply without restarting the loop
-        const { separation, alignment, cohesion } = useMistStore.getState().sandboxParams;
-        const flockParams = {
-          ...DEFAULT_FLOCKING,
-          separation,
-          alignment,
-          cohesion,
-        };
-        // Build a fake grid (all walkable)
-        const fakeGrid = Array.from({ length: 12 }, () =>
-          Array.from({ length: 16 }, () => ({ type: TileType.Grass, variant: TileVariant.A, walkable: true, swimable: false, elevation: 0 }))
-        );
-        updateFlocking(updated, null, fakeGrid, 16, 12, flockParams, dt);
-        // Clamp positions
-        for (const s of updated) {
-          s.pos.x = Math.max(0.5, Math.min(15.5, s.pos.x + s.vel.x * dt));
-          s.pos.y = Math.max(0.5, Math.min(11.5, s.pos.y + s.vel.y * dt));
-          s.facing = Math.abs(s.vel.x) > Math.abs(s.vel.y) ? (s.vel.x > 0 ? 'right' : 'left') : (s.vel.y > 0 ? 'down' : 'up');
-        }
-        return updated;
-      });
-
-      animRef.current = requestAnimationFrame(loop);
-    };
-    animRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(animRef.current);
-  }, [running, sheepEntities.length]);
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, x: 50 }}
-      animate={{ opacity: 1, x: 0 }}
-      exit={{ opacity: 0, x: -50 }}
-      className="flex-1 p-4 overflow-y-auto"
-      style={{ background: 'linear-gradient(180deg, #FBF6EA 0%, #F1E7D0 100%)' }}
-    >
-      <div className="max-w-3xl mx-auto">
-        <div className="flex items-center gap-3 mb-4">
-          <Button variant="ghost" onClick={() => { setRunning(false); setScreen('title'); }} className="hover:bg-black/5" style={{ color: STORY.ink }}>← Back</Button>
-          <h2 className="text-2xl font-story font-semibold flex-1" style={{ color: STORY.ink }}>Sandbox Lab</h2>
-        </div>
-
-        <p className="text-sm mb-4" style={{ color: STORY.inkSoft }}>Experiment with flocking parameters! Adjust the sliders and watch how the sheep behavior changes. This is how AI researchers explore emergent behavior.</p>
-
-        {/* Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-          <Card style={{ border: `1px solid ${STORY.paperEdge}` }}>
-            <CardContent className="p-4">
-              <label className="text-sm font-story font-semibold" style={{ color: STORY.ink }}>Separation: {sandboxParams.separation.toFixed(1)}</label>
-              <input type="range" min="0" max="5" step="0.1" value={sandboxParams.separation}
-                onChange={e => setSandboxParam('separation', parseFloat(e.target.value))}
-                className="w-full mt-1" />
-              <p className="text-xs" style={{ color: STORY.inkFaint }}>How much sheep avoid each other</p>
-            </CardContent>
-          </Card>
-          <Card style={{ border: `1px solid ${STORY.paperEdge}` }}>
-            <CardContent className="p-4">
-              <label className="text-sm font-story font-semibold" style={{ color: STORY.ink }}>Alignment: {sandboxParams.alignment.toFixed(1)}</label>
-              <input type="range" min="0" max="5" step="0.1" value={sandboxParams.alignment}
-                onChange={e => setSandboxParam('alignment', parseFloat(e.target.value))}
-                className="w-full mt-1" />
-              <p className="text-xs" style={{ color: STORY.inkFaint }}>How much sheep match their neighbors&apos; direction</p>
-            </CardContent>
-          </Card>
-          <Card style={{ border: `1px solid ${STORY.paperEdge}` }}>
-            <CardContent className="p-4">
-              <label className="text-sm font-story font-semibold" style={{ color: STORY.ink }}>Cohesion: {sandboxParams.cohesion.toFixed(1)}</label>
-              <input type="range" min="0" max="5" step="0.1" value={sandboxParams.cohesion}
-                onChange={e => setSandboxParam('cohesion', parseFloat(e.target.value))}
-                className="w-full mt-1" />
-              <p className="text-xs" style={{ color: STORY.inkFaint }}>How much sheep move toward the group center</p>
-            </CardContent>
-          </Card>
-          <Card style={{ border: `1px solid ${STORY.paperEdge}` }}>
-            <CardContent className="p-4">
-              <label className="text-sm font-story font-semibold" style={{ color: STORY.ink }}>Sheep Count: {sandboxParams.sheepCount}</label>
-              <input type="range" min="2" max="30" step="1" value={sandboxParams.sheepCount}
-                onChange={e => setSandboxParam('sheepCount', parseInt(e.target.value))}
-                className="w-full mt-1" />
-              <p className="text-xs" style={{ color: STORY.inkFaint }}>More sheep = more complex emergence</p>
-            </CardContent>
-          </Card>
-        </div>
-
-        <Button onClick={startSandbox} className="w-full mb-4" style={{ background: STORY.pine, color: STORY.paper }}>
-          {running ? 'Restart Simulation' : 'Start Simulation'}
-        </Button>
-
-        {/* Sandbox canvas */}
-        {sheepEntities.length > 0 && (
-          <div className="relative w-full overflow-hidden rounded-xl" style={{ aspectRatio: '16/12', background: '#8BC34A', border: `2px solid ${STORY.paperEdge}` }}>
-            {sheepEntities.map((s: SheepEntity, i: number) => (
-              <motion.div
-                key={i}
-                className="absolute rounded-full"
-                style={{
-                  width: 20,
-                  height: 20,
-                  backgroundColor: s.color,
-                  left: `${(s.pos.x / 16) * 100}%`,
-                  top: `${(s.pos.y / 12) * 100}%`,
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
-                }}
-                animate={{ left: `${(s.pos.x / 16) * 100}%`, top: `${(s.pos.y / 12) * 100}%` }}
-                transition={{ type: 'tween', duration: 0.05 }}
-              />
-            ))}
-          </div>
-        )}
-      </div>
     </motion.div>
   );
 }
