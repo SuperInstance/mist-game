@@ -6,7 +6,7 @@
 // speechSynthesis fallback when offline.
 // ============================================================
 
-const BASE = (process.env.BASE_URL ?? '').replace(/\/$/, '');
+const BASE = (process.env.NEXT_PUBLIC_BASE_URL ?? '/mist').replace(/\/$/, '');
 const MIST_VOICE_URL = 'https://mist-voice.casey-digennaro.workers.dev';
 
 export type SfxName =
