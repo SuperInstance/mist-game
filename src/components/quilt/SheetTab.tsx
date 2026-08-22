@@ -49,16 +49,21 @@ export default function SheetTab({ feed }: SheetTabProps) {
     return grouped;
   }, [feed.cells]);
 
-  // Track changes for flash effect
+  // Track changes for flash effect (functional update + bail-out: never
+  // re-trigger the effect from its own setState — that's an infinite loop)
   useEffect(() => {
-    const newMap: Record<string, number> = { ...lastChangeMap };
-    for (const [id, cell] of Object.entries(feed.cells)) {
-      if (cell.ch) {
-        newMap[id] = Date.now();
+    setLastChangeMap(prev => {
+      let anyChanged = false;
+      const next = { ...prev };
+      for (const [id, cell] of Object.entries(feed.cells)) {
+        if (cell.ch && Date.now() - (prev[id] ?? 0) > 250) {
+          next[id] = Date.now();
+          anyChanged = true;
+        }
       }
-    }
-    setLastChangeMap(newMap);
-  }, [feed.cells, lastChangeMap]);
+      return anyChanged ? next : prev;
+    });
+  }, [feed.cells]);
 
   // Compute input dependencies (formula cells that reference inputs)
   useEffect(() => {

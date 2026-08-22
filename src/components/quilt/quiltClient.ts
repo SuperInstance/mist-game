@@ -78,7 +78,8 @@ export function useQuiltFeed(): QuiltFeedState {
       ws.onclose = () => {
         setState(prev => ({ ...prev, connected: false }));
         wsRef.current = null;
-        // Backoff reconnect
+        // Backoff reconnect + keep the polling fallback alive while down
+        startPolling();
         const delay = Math.min(1000 * Math.pow(1.5, reconnectAttemptsRef.current), maxBackoffRef.current);
         reconnectAttemptsRef.current++;
         setTimeout(connectWebSocket, delay);
@@ -92,10 +93,11 @@ export function useQuiltFeed(): QuiltFeedState {
     } catch { /* connection failed */ }
   }, [mergeTick]);
 
-  // Fallback poll /state every 700ms
+  // Fallback poll /state every 700ms (starts while WS is down; cleared on WS open)
   const startPolling = useCallback(() => {
     if (pollIntervalRef.current) return;
     pollIntervalRef.current = window.setInterval(async () => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) return;
       try {
         const res = await fetch(`${QUILT_URL}/state`);
         if (!res.ok) throw new Error('poll failed');
@@ -106,12 +108,10 @@ export function useQuiltFeed(): QuiltFeedState {
           wallMs: Date.now(),
         };
         mergeTick(tick);
-        if (!state.connected) {
-          setState(prev => ({ ...prev, connected: true, transport: 'poll' }));
-        }
+        setState(prev => (prev.connected ? prev : { ...prev, connected: true, transport: 'poll' as const }));
       } catch { /* poll failed */ }
     }, 700);
-  }, [mergeTick, state.connected]);
+  }, [mergeTick]);
 
   // quiltBus subscription (local echo)
   useEffect(() => {
