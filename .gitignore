@@ -33,3 +33,4 @@ server.log
 # prisma sqlite database
 prisma/dev.db
 prisma/dev.db-journal
+dev.log

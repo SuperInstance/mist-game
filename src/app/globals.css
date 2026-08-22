@@ -120,3 +120,50 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* Game visuals keyframes */
+@keyframes mist-water-shimmer {
+  0% { background-position: 0 0; }
+  100% { background-position: 20px 0; }
+}
+
+@keyframes mist-dog-wag {
+  0%, 100% { transform: rotate(-15deg); }
+  50% { transform: rotate(15deg); }
+}
+
+@keyframes mist-fog-drift {
+  0% { transform: translateX(-100px); }
+  100% { transform: translateX(100px); }
+}
+
+@keyframes mist-star-twinkle {
+  0%, 100% { opacity: 0.2; }
+  50% { opacity: 1; }
+}
+
+@keyframes mist-bark-flash {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.mist-water-shimmer {
+  animation: mist-water-shimmer 4s linear infinite;
+}
+
+.mist-dog-wag {
+  animation: mist-dog-wag 0.4s ease-in-out infinite;
+  transform-origin: top center;
+}
+
+.mist-fog-drift {
+  animation: mist-fog-drift 8s ease-in-out infinite;
+}
+
+.mist-star-twinkle {
+  animation: mist-star-twinkle 2s ease-in-out infinite;
+}
+
+.mist-bark-flash {
+  animation: mist-bark-flash 0.3s ease-out forwards;
+}

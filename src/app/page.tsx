@@ -564,20 +564,42 @@ function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HT
                 height: TILE_SIZE - 8,
               }}
             >
-              <div className="w-full h-full rounded-full relative" style={{ backgroundColor: s.color, boxShadow: '0 2px 4px rgba(0,0,0,0.2)' }}>
-                {/* Face direction indicator */}
-                <div className={`absolute text-[10px] ${s.facing === 'down' ? 'bottom-0 left-1/2 -translate-x-1/2' : s.facing === 'up' ? 'top-0 left-1/2 -translate-x-1/2' : s.facing === 'left' ? 'left-0 top-1/2 -translate-y-1/2' : 'right-0 top-1/2 -translate-y-1/2'}`}>
-                  👁
-                </div>
-                {/* Happiness indicator */}
-                {s.happiness < 30 && (
-                  <motion.div animate={{ y: [0, -3, 0] }} transition={{ duration: 1, repeat: Infinity }}
-                    className="absolute -top-2 right-0 text-xs">😟</motion.div>
-                )}
-                {s.personality === 'stubborn' && (
-                  <div className="absolute -top-1 left-0 text-[8px]">😤</div>
-                )}
+              {/* Shadow beneath */}
+              <div className="absolute left-1/2 -translate-x-1/2 -bottom-2 w-8 h-1.5 rounded-full" style={{
+                backgroundColor: 'rgba(0,0,0,0.2)',
+                filter: 'blur(2px)',
+              }} />
+
+              {/* Wool body - fluffy cloud effect */}
+              <div className="w-full h-full relative flex items-center justify-center" style={{
+                backgroundColor: s.color,
+                borderRadius: '50%',
+                boxShadow: `
+                  -4px -4px 0 ${s.color}66,
+                  4px -4px 0 ${s.color}66,
+                  -6px 0 0 ${s.color}66,
+                  6px 0 0 ${s.color}66,
+                  0 4px 0 rgba(0,0,0,0.15),
+                  inset -2px -2px 4px rgba(0,0,0,0.2)
+                `,
+              }}>
+                {/* Face dot */}
+                <div className="absolute w-1.5 h-1.5 rounded-full" style={{
+                  backgroundColor: '#666',
+                  [s.facing === 'down' ? 'bottom' : s.facing === 'up' ? 'top' : s.facing === 'left' ? 'left' : 'right']: '3px',
+                  [s.facing === 'down' || s.facing === 'up' ? 'left' : 'top']: '50%',
+                  transform: s.facing === 'down' || s.facing === 'up' ? 'translateX(-50%)' : 'translateY(-50%)',
+                }} />
               </div>
+
+              {/* Happiness indicator */}
+              {s.happiness < 30 && (
+                <motion.div animate={{ y: [0, -3, 0] }} transition={{ duration: 1, repeat: Infinity }}
+                  className="absolute -top-2 right-0 text-xs z-10">😟</motion.div>
+              )}
+              {s.personality === 'stubborn' && (
+                <div className="absolute -top-1 left-0 text-[8px] z-10">😤</div>
+              )}
             </div>
           ))}
 
@@ -596,20 +618,99 @@ function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HT
               transition={{ duration: 0.15 }}
               className="w-full h-full relative flex items-center justify-center"
             >
-              {/* Dog body */}
-              <div className="w-10 h-10 rounded-full bg-amber-600 shadow-lg relative flex items-center justify-center">
-                <span className="text-xl" style={{ transform: `scaleX(${dog.facing === 'left' ? -1 : 1})` }}>{dog.facing === 'up' ? '🐕' : dog.facing === 'down' ? '🐕' : '🐕'}</span>
-                {/* Bark radius indicator when barking */}
-                {dog.isBarking && (
+              {/* Shadow beneath dog */}
+              <div className="absolute left-1/2 -translate-x-1/2 bottom-1 w-9 h-1.5 rounded-full" style={{
+                backgroundColor: 'rgba(0,0,0,0.2)',
+                filter: 'blur(2px)',
+                zIndex: -1,
+              }} />
+
+              {/* Dog body container */}
+              <div className="relative" style={{ width: 40, height: 40 }}>
+                {/* Left ear */}
+                <div className="absolute -top-1" style={{
+                  left: dog.facing === 'left' ? '2px' : '6px',
+                  width: '6px',
+                  height: '8px',
+                  backgroundColor: '#8B4513',
+                  borderRadius: '50% 50% 40% 40%',
+                  transform: dog.facing === 'left' ? 'rotate(-25deg)' : 'rotate(-45deg)',
+                  zIndex: 5,
+                }} />
+
+                {/* Right ear */}
+                <div className="absolute -top-1" style={{
+                  right: dog.facing === 'left' ? '6px' : '2px',
+                  width: '6px',
+                  height: '8px',
+                  backgroundColor: '#8B4513',
+                  borderRadius: '50% 50% 40% 40%',
+                  transform: dog.facing === 'left' ? 'rotate(45deg)' : 'rotate(25deg)',
+                  zIndex: 5,
+                }} />
+
+                {/* Main body */}
+                <div className="w-full h-full rounded-full flex items-center justify-center relative" style={{
+                  background: 'linear-gradient(135deg, #D4A574 0%, #A0826D 100%)',
+                  boxShadow: '0 2px 4px rgba(0,0,0,0.3), inset -2px -2px 4px rgba(0,0,0,0.2)',
+                  zIndex: 10,
+                }}>
+                  {/* White chest patch */}
+                  <div className="absolute rounded-full" style={{
+                    width: '14px',
+                    height: '16px',
+                    backgroundColor: 'white',
+                    opacity: 0.7,
+                    bottom: '4px',
+                    boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.1)',
+                  }} />
+
+                  {/* Nose dot */}
+                  <div className="absolute rounded-full" style={{
+                    width: '3px',
+                    height: '3px',
+                    backgroundColor: '#333',
+                    top: '10px',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    zIndex: 12,
+                  }} />
+                </div>
+
+                {/* Wagging tail */}
+                <div className="absolute -bottom-2 right-0 mist-dog-wag" style={{
+                  width: '5px',
+                  height: '10px',
+                  backgroundColor: '#8B6F47',
+                  borderRadius: '50%',
+                  transformOrigin: 'top center',
+                  zIndex: 3,
+                }} />
+              </div>
+
+              {/* Bark radius indicator when barking */}
+              {dog.isBarking && (
+                <>
                   <motion.div
                     initial={{ scale: 0.3, opacity: 0.8 }}
                     animate={{ scale: 1.5, opacity: 0 }}
                     transition={{ duration: 0.4 }}
                     className="absolute inset-0 rounded-full border-2 border-white/50"
-                    style={{ width: dog.barkRadius * TILE_SIZE * 2, height: dog.barkRadius * TILE_SIZE * 2, left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }}
+                    style={{ width: dog.barkRadius * TILE_SIZE * 2, height: dog.barkRadius * TILE_SIZE * 2, left: '50%', top: '50%', transform: 'translate(-50%, -50%)', zIndex: -1 }}
                   />
-                )}
-              </div>
+                  {/* Bark flash */}
+                  <div className="mist-bark-flash absolute" style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '50%',
+                    background: 'radial-gradient(circle, rgba(255,255,255,0.6) 0%, rgba(255,255,255,0.2) 70%, transparent 100%)',
+                    left: '50%',
+                    top: '50%',
+                    transform: 'translate(-50%, -50%)',
+                    zIndex: 2,
+                  }} />
+                </>
+              )}
             </motion.div>
           </div>
 
@@ -625,13 +726,35 @@ function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HT
                 height: p.size,
                 backgroundColor: p.color,
                 opacity: p.life / p.maxLife,
+                boxShadow: `0 0 ${p.size / 2}px ${p.color}`,
               }}
             />
           ))}
 
           {/* Weather overlay */}
           {weather.current === Weather.Foggy && (
-            <div className="absolute inset-0 bg-white/20 pointer-events-none z-50" />
+            <div className="mist-fog-drift absolute inset-0 pointer-events-none z-50" style={{
+              background: 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.3) 50%, transparent 100%)',
+              width: '200%',
+            }} />
+          )}
+          {weather.current === Weather.Golden && (
+            <div className="absolute inset-0 pointer-events-none z-50" style={{
+              background: 'radial-gradient(circle at center, rgba(255,180,80,0) 0%, rgba(255,180,80,0.25) 100%)',
+            }} />
+          )}
+          {weather.current === Weather.Starry && (
+            <div className="absolute inset-0 pointer-events-none z-50 overflow-hidden">
+              {Array.from({ length: 10 }).map((_, i) => (
+                <div key={i} className="mist-star-twinkle absolute w-1 h-1 rounded-full bg-white"
+                  style={{
+                    left: `${(i * 13 + 7) % 100}%`,
+                    top: `${(i * 17 + 11) % 60}%`,
+                    animationDelay: `${i * 0.2}s`,
+                  }}
+                />
+              ))}
+            </div>
           )}
           {weather.current === Weather.Rainy && (
             <div className="absolute inset-0 pointer-events-none z-50 overflow-hidden">
