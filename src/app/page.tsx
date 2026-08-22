@@ -15,6 +15,8 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { useGameAudio } from '@/hooks/useGameAudio';
+import { getVoiceState, onVoiceState } from '@/lib/mist/audio';
 
 // ============================================================
 // TILE COLORS — Rich voxel-style palette
@@ -70,6 +72,9 @@ export default function MistGame() {
     setIsClient(true);
     store.init();
   }, []);
+
+  // Sensory director — plays barks, steps, ambients & Elder Bark's voice
+  useGameAudio();
 
   // Game loop
   useEffect(() => {
@@ -176,6 +181,21 @@ function TitleScreen() {
       className="flex-1 flex flex-col items-center justify-center p-4 relative overflow-hidden"
       style={{ background: 'linear-gradient(180deg, #1a472a 0%, #2d5a3f 30%, #4a7c59 60%, #7CB342 100%)' }}
     >
+      {/* Painted backdrop */}
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          backgroundImage: 'url(art/title.jpg)',
+          backgroundSize: 'cover',
+          backgroundPosition: 'center 40%',
+          opacity: 0.92,
+        }}
+      >
+        {/* warm vignette so the menu stays readable */}
+        <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse at center, rgba(10,40,20,0) 30%, rgba(8,32,16,0.55) 100%)' }} />
+        <div className="absolute inset-x-0 top-0 h-24" style={{ background: 'linear-gradient(180deg, rgba(10,40,20,0.45), transparent)' }} />
+      </div>
+
       {/* Animated mist particles */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
         {Array.from({ length: 20 }).map((_, i) => (
@@ -446,6 +466,8 @@ function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HT
           {grid.map((row, y) => row.map((tile, x) => {
             const colors = TILE_COLORS[tile.type] ?? TILE_COLORS.grass;
             const color = colors[tile.variant] ?? colors.a;
+            const isWater = tile.type === TileType.Water;
+            const isPenFloor = tile.type === TileType.PenFloor;
             return (
               <div
                 key={`${x}-${y}`}
@@ -456,8 +478,14 @@ function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HT
                   width: TILE_SIZE,
                   height: TILE_SIZE,
                   backgroundColor: color,
+                  backgroundImage: isWater ? 'linear-gradient(90deg, rgba(255,255,255,0.3) 0%, transparent 50%, rgba(255,255,255,0.3) 100%)' : undefined,
+                  backgroundSize: isWater ? '20px 100%' : undefined,
+                  backgroundPosition: isWater ? '0 0' : undefined,
+                  animation: isWater ? 'mist-water-shimmer 4s linear infinite' : undefined,
+                  boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.15), inset 0 -2px 4px rgba(0,0,0,0.15)',
                   transform: `translateY(${-tile.elevation * 2}px)`,
                   zIndex: tile.elevation,
+                  border: isPenFloor ? '1px dashed rgba(255,255,255,0.3)' : undefined,
                 }}
               >
                 {/* Tile decorations */}
@@ -477,7 +505,18 @@ function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HT
                   <div className="absolute inset-0 flex items-center justify-center text-xs" style={{ zIndex: tile.elevation + 1 }}>🌸</div>
                 )}
                 {tile.type === TileType.Fence && (
-                  <div className="absolute inset-0 border-2 border-amber-800/60 rounded-sm" />
+                  <div className="absolute inset-0" style={{ zIndex: tile.elevation + 1 }}>
+                    {/* Top wood rail */}
+                    <div className="absolute top-2 left-0 right-0 h-1.5" style={{
+                      background: 'linear-gradient(180deg, #8B7355 0%, #654321 100%)',
+                      boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), inset 0 -1px 2px rgba(0,0,0,0.3)',
+                    }} />
+                    {/* Bottom wood rail */}
+                    <div className="absolute bottom-2 left-0 right-0 h-1.5" style={{
+                      background: 'linear-gradient(180deg, #8B7355 0%, #654321 100%)',
+                      boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), inset 0 -1px 2px rgba(0,0,0,0.3)',
+                    }} />
+                  </div>
                 )}
                 {tile.type === TileType.Gate && (
                   <div className="absolute inset-0 border-2 border-amber-600 rounded-sm flex items-center justify-center text-[8px] text-amber-800">GATE</div>
@@ -501,7 +540,7 @@ function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HT
               animate={{ y: [0, -4, 0], scale: [1, 1.1, 1] }}
               transition={{ duration: 2, repeat: Infinity }}
             >
-              <div className="w-full h-full flex items-center justify-center text-lg drop-shadow-lg">
+              <div className="w-full h-full flex items-center justify-center text-lg" style={{ filter: 'drop-shadow(0 0 6px rgba(255,220,100,0.8))' }}>
                 {c.collectibleType === 'concept_page' ? '📜' : c.collectibleType === 'sticker' ? '⭐' : c.collectibleType === 'sheep_catalog' ? '📋' : c.collectibleType === 'lore_page' ? '📖' : c.collectibleType === 'farm_upgrade' ? '🏠' : '🔮'}
               </div>
               {/* Sparkle effect */}
@@ -723,12 +762,14 @@ function DialogOverlay() {
             {/* Speaker */}
             <div className="flex items-center gap-2 mb-3">
               <span className="text-2xl">{currentDialog.speaker === 'elder_bark' ? '🐕' : '🐑'}</span>
-              <div>
+              <div className="flex-1">
                 <p className="font-bold text-amber-900 text-sm">{currentDialog.speaker === 'elder_bark' ? 'Elder Bark' : 'Narrator'}</p>
                 {currentDialog.emotion && (
                   <span className="text-xs text-amber-600">{emotionIcons[currentDialog.emotion] ?? ''} {currentDialog.emotion}</span>
                 )}
               </div>
+              {/* Elder Bark is speaking — pulsing sound indicator */}
+              <span className="text-lg animate-pulse" title="Elder Bark is speaking">🔊</span>
             </div>
 
             {/* Text */}
