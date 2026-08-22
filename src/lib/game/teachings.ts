@@ -1,4 +1,5 @@
 import type { Teaching } from './types';
+import { simTeachings } from './sim';
 
 // ─── Farm teachings (Pattern Recognition & Classification) ─────────────
 
@@ -601,6 +602,7 @@ export const allTeachings: Teaching[] = [
   ...lakeTeachings,
   ...ruinsTeachings,
   ...skyTeachings,
+  ...simTeachings, // deep-sim lessons (weather/noise, leader, day/night)
 ];
 
 /** Look up a teaching by its id. */

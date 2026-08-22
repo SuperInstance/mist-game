@@ -2,6 +2,7 @@
 // Core simulation systems that make the world feel alive
 
 import type { Position, SheepEntity, Direction, WorldDef, TimeOfDay, ParticleConfig } from './types';
+import type { SimCtx, Temperament } from './sim';
 
 // ═══════════════════════════════════════════════════════════════
 // FLOCKING AI — Boids-inspired sheep behavior
@@ -149,6 +150,13 @@ function fleeFrom(world: WorldDef, from: Position, threat: Position, maxDist: nu
 
 /** Update all sheep entities for one simulation tick.
  *  Returns the updated array (does not mutate in place).
+ *  Optional `simCtx` wires in the deep sim (weather, temperaments, night):
+ *   - rain = noise → barks carry less far, fleeing sheep wobble
+ *   - sun  → sheep graze/scatter (wander up)
+ *   - night → sheep huddle (cohesion up, wander down), wolves spook flocks
+ *   - temperament → skittish flee earlier, curious investigate, loyal trail
+ *     the flock LEADER, and the leader itself forges ahead
+ *  Without a ctx, behavior is identical to the classic engine.
  */
 export function updateFlocking(
   sheep: SheepEntity[],
@@ -157,6 +165,7 @@ export function updateFlocking(
   lastBarkDir: Direction | null,
   lastBarkTime: number,
   now: number,
+  simCtx?: SimCtx,
 ): SheepEntity[] {
   return sheep.map((s, idx) => {
     if (s.collected) return s;
@@ -165,15 +174,36 @@ export function updateFlocking(
     copy.stateTimer -= 1;
     copy.moveCooldown -= 1;
 
+    // ── Sim-aware modifiers (weather · temperament · night) ───
+    const temperament: Temperament | undefined = simCtx?.temperamentOf(s.id);
+    const rainAtPlayer = simCtx ? simCtx.weather.rainAt(playerPos.x, playerPos.y) : 0;
+    const isNight = (simCtx?.lightLevel ?? 1) < 0.3;
+
+    // Rain is acoustic noise: the bark that reaches the flock is weaker.
+    const barkRadius = FLOCKING.barkRadius * (1 - 0.35 * rainAtPlayer);
+    // Skittish sheep bolt from farther out.
+    const fleeRadius = FLOCKING.fleeRadius + (temperament?.skittish ?? 0) * 1.5;
+
+    // Night threats: wolves spook any sheep within 2 cells.
+    let threat: Position | null = null;
+    if (simCtx) {
+      for (const w of simCtx.threats) {
+        if (chebyshev(s.pos, w) <= 2) { threat = w; break; }
+      }
+    }
+
     // ── State transitions ──────────────────────────────────
     const distToPlayer = chebyshev(s.pos, playerPos);
     const recentBark = lastBarkDir && (now - lastBarkTime) < 30;
 
-    if (recentBark && distToPlayer <= FLOCKING.barkRadius && !s.collected) {
+    if (threat) {
+      copy.state = 'fleeing';
+      copy.stateTimer = Math.max(copy.stateTimer, 10);
+    } else if (recentBark && distToPlayer <= barkRadius && !s.collected) {
       // Bark triggered — flee from player
       copy.state = 'fleeing';
       copy.stateTimer = FLOCKING.maxFleeDistance * 2;
-    } else if (distToPlayer <= FLOCKING.fleeRadius && copy.state !== 'herding') {
+    } else if (distToPlayer <= fleeRadius && copy.state !== 'herding') {
       // Player too close — flee
       copy.state = 'fleeing';
       copy.stateTimer = 8;
@@ -193,7 +223,13 @@ export function updateFlocking(
             ? { x: playerPos.x + dirToDelta(lastBarkDir).x * FLOCKING.maxFleeDistance,
                 y: playerPos.y + dirToDelta(lastBarkDir).y * FLOCKING.maxFleeDistance }
             : playerPos;
-          newPos = fleeFrom(world, copy.pos, fleeTarget, FLOCKING.maxFleeDistance);
+          // Rain noise: panicked sheep mishear the bark and wobble off-axis.
+          const jitter = 1 + Math.round(rainAtPlayer * 2);
+          const noisyTarget = threat ?? {
+            x: fleeTarget.x + (Math.random() < 0.5 ? -jitter : jitter) * rainAtPlayer,
+            y: fleeTarget.y + (Math.random() < 0.5 ? -jitter : jitter) * rainAtPlayer,
+          };
+          newPos = fleeFrom(world, copy.pos, threat ?? noisyTarget, FLOCKING.maxFleeDistance);
           if (newPos) copy.facing = directionTo(copy.pos, newPos);
           break;
         }
@@ -202,23 +238,54 @@ export function updateFlocking(
           const center = flockCenter(sheep);
           const alignment = flockAlignment(sheep);
           const sep = separationVector(sheep, idx);
-          
+
+          // Force weights bend with the sim: sunny sheep graze and scatter,
+          // night sheep huddle tight, loyal sheep trail the flock leader.
+          let cohesionWeight = FLOCKING.cohesionWeight;
+          let wanderWeight = FLOCKING.wanderWeight;
+          let anchorX = center.x;
+          let anchorY = center.y;
+          if (simCtx) {
+            const sun = simCtx.weather.sunAt(copy.pos.x, copy.pos.y);
+            wanderWeight *= 1 + 0.8 * sun; // sun = graze & scatter more
+            if (isNight) { cohesionWeight *= 1.6; wanderWeight *= 0.5; } // huddle
+            const isLeader = simCtx.leaderId === s.id;
+            if (!isLeader && simCtx.leaderPos && (temperament?.loyal ?? 0) > 0.4) {
+              // Loyal followers pull toward the leader — key-node behavior.
+              anchorX = simCtx.leaderPos.x;
+              anchorY = simCtx.leaderPos.y;
+            } else if (isLeader) {
+              cohesionWeight *= 0.6; // the leader forges its own line
+              wanderWeight *= 1.2;
+            }
+          }
+
           // Random wander component
           const randX = (Math.random() - 0.5) * 2;
           const randY = (Math.random() - 0.5) * 2;
-          
+
+          // Curious sheep drift toward the player from mid distance.
+          let curiousX = 0;
+          let curiousY = 0;
+          if (temperament && distToPlayer >= 3 && distToPlayer <= 7) {
+            curiousX = (playerPos.x - copy.pos.x) * 0.2 * temperament.curious;
+            curiousY = (playerPos.y - copy.pos.y) * 0.2 * temperament.curious;
+          }
+
           // Weighted sum of forces
           let targetX = copy.pos.x + Math.round(
-            (center.x - copy.pos.x) * FLOCKING.cohesionWeight +
+            (anchorX - copy.pos.x) * cohesionWeight +
             alignment.x * FLOCKING.alignmentWeight +
             sep.x * FLOCKING.separationWeight +
-            randX * FLOCKING.wanderWeight
+            randX * wanderWeight +
+            curiousX
           );
           let targetY = copy.pos.y + Math.round(
-            (center.y - copy.pos.y) * FLOCKING.cohesionWeight +
+            (anchorY - copy.pos.y) * cohesionWeight +
             alignment.y * FLOCKING.alignmentWeight +
             sep.y * FLOCKING.separationWeight +
-            randY * FLOCKING.wanderWeight
+            randY * wanderWeight +
+            curiousY
           );
           
           targetX = Math.max(0, Math.min(world.width - 1, targetX));

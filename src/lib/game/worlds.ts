@@ -12,6 +12,7 @@ import {
 } from './teachings';
 import { allDiscoveries } from './discoveries';
 import { getQuestsForWorld } from './quests';
+import { SIM_TEACHING_LEADER, SIM_TEACHING_DAY_NIGHT, SIM_TEACHING_WEATHER } from './sim';
 
 // ─── Grid builder ─────────────────────────────────────────────────────────
 
@@ -166,7 +167,7 @@ export const farmWorld: WorldDef = {
   penPositions: [
     { x: 9, y: 1 }, { x: 10, y: 1 }, { x: 9, y: 2 }, { x: 10, y: 2 },
   ],
-  teachings: farmTeachings,
+  teachings: [...farmTeachings, SIM_TEACHING_LEADER],
   discoveries: discoveriesForWorld('farm'),
   quests: getQuestsForWorld('farm'),
   npcs: farmNpcs,
@@ -441,7 +442,7 @@ export const meadowWorld: WorldDef = {
   penPositions: [
     { x: 7, y: 0 }, { x: 8, y: 0 },
   ],
-  teachings: meadowTeachings,
+  teachings: [...meadowTeachings, SIM_TEACHING_DAY_NIGHT],
   discoveries: discoveriesForWorld('meadow'),
   quests: getQuestsForWorld('meadow'),
   npcs: meadowNpcs,
@@ -509,7 +510,7 @@ export const lakeWorld: WorldDef = {
     { x: 12, y: 14 },
   ],
   penPositions: [],
-  teachings: lakeTeachings,
+  teachings: [...lakeTeachings, SIM_TEACHING_WEATHER],
   discoveries: discoveriesForWorld('lake'),
   quests: getQuestsForWorld('lake'),
   npcs: lakeNpcs,

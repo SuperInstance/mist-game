@@ -10,6 +10,14 @@ import { getDiscoveryById } from './discoveries';
 import { allStickers } from './stickers';
 import { getQuestById, getQuestsForWorld } from './quests';
 import { initSheepEntities, updateFlocking, computeBark, revealFog } from './engine';
+import {
+  createSimForWorld,
+  stepSim,
+  buildSimCtx,
+  fogIntensityAt,
+  SIM_STEP_INTERVAL,
+  type SimState,
+} from './sim';
 
 // ─── Trigger mappings ──────────────────────────────────────────────────
 
@@ -144,6 +152,8 @@ export interface GameStore {
   lastBarkDir: Direction | null;
   lastBarkTime: number;
   tickCount: number;
+  // Deep sim (weather fronts · temperaments · day/night)
+  sim: SimState | null;
 
   // Actions
   setPhase: (phase: GameStore['gamePhase']) => void;
@@ -208,6 +218,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
   lastBarkDir: null,
   lastBarkTime: 0,
   tickCount: 0,
+  sim: null,
 
   setPhase: (phase) => set({ gamePhase: phase }),
 
@@ -217,7 +228,11 @@ export const useGameStore = create<GameStore>()((set, get) => ({
     const world = getWorldById(worldId);
     if (!world) return;
     const entities = world.enableFlocking ? initSheepEntities(world) : [];
-    const startFog = world.fogOfWar ? revealFog(world.playerStart, world.fogOfWar, world.width, world.height, new Set()) : new Set<string>();
+    const sim = createSimForWorld(world);
+    const baseFog = world.fogOfWar
+      ? Math.max(1, Math.round(world.fogOfWar * (1 - 0.6 * fogIntensityAt(sim, world.playerStart.x, world.playerStart.y))))
+      : 0;
+    const startFog = baseFog > 0 ? revealFog(world.playerStart, baseFog, world.width, world.height, new Set()) : new Set<string>();
 
     // Auto-start quests for this world
     const worldQuests = getQuestsForWorld(worldId);
@@ -241,6 +256,8 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       currentSeason: world.season,
       lastBarkDir: null,
       lastBarkTime: 0,
+      sim,
+      timeHour: sim.dayNight.hour,
     });
   },
 
@@ -278,10 +295,13 @@ export const useGameStore = create<GameStore>()((set, get) => ({
     const newVisited = new Set(state.visitedCells);
     newVisited.add(`${newX},${newY}`);
 
-    // Update fog of war
+    // Update fog of war — fog fronts shrink visibility (sim-aware)
     let newFog = state.fogRevealed;
     if (world.fogOfWar) {
-      newFog = revealFog({ x: newX, y: newY }, world.fogOfWar, world.width, world.height, state.fogRevealed);
+      const fogR = state.sim
+        ? Math.max(1, Math.round(world.fogOfWar * (1 - 0.6 * fogIntensityAt(state.sim, state.playerPos.x, state.playerPos.y))))
+        : world.fogOfWar;
+      newFog = revealFog({ x: newX, y: newY }, fogR, world.width, world.height, state.fogRevealed);
     }
 
     set({
@@ -558,22 +578,52 @@ export const useGameStore = create<GameStore>()((set, get) => ({
 
     const newTick = state.tickCount + 1;
     let newEntities = state.sheepEntities;
-
-    // Update flocking every 3 ticks
-    if (world.enableFlocking && newTick % 3 === 0) {
-      newEntities = updateFlocking(
-        state.sheepEntities, world, state.playerPos,
-        state.lastBarkDir, state.lastBarkTime, newTick,
-      );
-    }
-
-    // Advance time every 600 ticks (~10 seconds at 60fps)
+    let sim = state.sim;
     let newTime = state.timeHour;
-    if (newTick % 600 === 0) {
+    const newNotifications: GameNotification[] = [...state.notifications];
+
+    // Deep sim steps on its own cadence (1 sim tick = 1 hour, 24 = a day)
+    if (sim && newTick % SIM_STEP_INTERVAL === 0) {
+      sim = stepSim(sim, { playerPos: state.playerPos, sheep: state.sheepEntities });
+      newTime = sim.dayNight.hour;
+      for (const ev of sim.events) {
+        if (ev.type === 'teaching') {
+          get().triggerTeaching(ev.id);
+        } else if (ev.type === 'lamb-born') {
+          // Heritability lite: a lamb joins the flock near its parents.
+          if (newEntities.length < sim.initialSheepCount + 3) {
+            newEntities = [...newEntities, {
+              id: ev.id,
+              pos: { ...ev.pos },
+              collected: false,
+              variant: newEntities.length % 4,
+              state: 'wandering' as const,
+              facing: 'down' as const,
+              stateTimer: 30,
+              moveCooldown: 12,
+            }];
+            set({ totalSheep: state.totalSheep + 1 });
+            newNotifications.push({ id: nextNotifId(), text: 'A lamb was born!', emoji: '\ud83d\udc11', type: 'xp' });
+          }
+        } else if (ev.type === 'wolf-panic') {
+          newNotifications.push({ id: nextNotifId(), text: 'A wolf spooked the flock! Stay near the fire.', emoji: '\ud83d\udc3a', type: 'bark' });
+        }
+      }
+    } else if (newTick % 600 === 0) {
+      // Legacy clock when no sim is running
       newTime = ((state.timeHour + 1) % 24 + 24) % 24;
     }
 
-    set({ sheepEntities: newEntities, timeHour: newTime, tickCount: newTick });
+    // Update flocking every 3 ticks, sim-aware when the sim is live
+    if (world.enableFlocking && newTick % 3 === 0) {
+      const simCtx = sim ? buildSimCtx(sim, state.sheepEntities) : undefined;
+      newEntities = updateFlocking(
+        state.sheepEntities, world, state.playerPos,
+        state.lastBarkDir, state.lastBarkTime, newTick, simCtx,
+      );
+    }
+
+    set({ sheepEntities: newEntities, timeHour: newTime, tickCount: newTick, sim, notifications: newNotifications });
   },
 
   // v2.0: Check quest completion
