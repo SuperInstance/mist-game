@@ -29,9 +29,12 @@ export interface MistStore extends GameState {
   // Animation
   frameCount: number;
   lastTime: number;
+  // Quilt View — the live-sheet overlay (see lib/mist/quiltSheet.ts)
+  quiltView: boolean;
   // Actions
   init: () => void;
   setScreen: (screen: GameScreen) => void;
+  setQuiltView: (open: boolean) => void;
   startLevel: (levelId: string) => void;
   startDailyChallenge: () => void;
   updateGame: (dt: number) => void;
@@ -146,6 +149,7 @@ export const useMistStore = create<MistStore>((set, get) => ({
   cameraOffset: { x: 0, y: 0 },
   frameCount: 0,
   lastTime: 0,
+  quiltView: false,
 
   init: () => {
     const save = loadSave();
@@ -153,6 +157,8 @@ export const useMistStore = create<MistStore>((set, get) => ({
   },
 
   setScreen: (screen) => set({ screen }),
+
+  setQuiltView: (open) => set({ quiltView: open }),
 
   startLevel: (levelId) => {
     const level = getLevelById(levelId);

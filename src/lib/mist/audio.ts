@@ -180,6 +180,7 @@ const THROTTLE_MS: Partial<Record<SfxName, number>> = {
 };
 
 export function playSfx(name: SfxName): void {
+  quiltAudioEvents.push(name);
   if (prefs.muted || prefs.sfxVolume <= 0) return;
   const now = performance.now();
   const throttle = THROTTLE_MS[name];
@@ -270,6 +271,14 @@ function setVoiceState(s: VoiceState): void {
   for (const fn of voiceListeners) fn(s);
 }
 export function getVoiceState(): VoiceState { return voiceState; }
+
+// ---------------- Quilt View tap ----------------
+// Every sfx event is recorded so the live sheet can show the game's audio
+// heartbeat (audio.lastEvent / audio.events cells).
+const quiltAudioEvents: string[] = [];
+export function drainQuiltAudioEvents(): string[] {
+  return quiltAudioEvents.splice(0, quiltAudioEvents.length);
+}
 
 export function stopSpeak(): void {
   speakSeq++;

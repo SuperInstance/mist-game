@@ -17,6 +17,8 @@ import { Badge } from '@/components/ui/badge';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useGameAudio } from '@/hooks/useGameAudio';
 import { getVoiceState, onVoiceState } from '@/lib/mist/audio';
+import { startQuiltTicker, stopQuiltTicker } from '@/lib/mist/quiltTicker';
+import QuiltOverlay from '@/components/quilt/QuiltOverlay';
 
 // ============================================================
 // TILE COLORS — Rich voxel-style palette
@@ -115,6 +117,14 @@ export default function MistGame() {
     };
   }, [store.screen, store.isPaused, store.isComplete, mobileDir]);
 
+  // Quilt View ticker — feed the live sheet while a level runs (the game
+  // keeps running while the quilt overlay is open; that's the whole point).
+  useEffect(() => {
+    if (store.screen === 'game' && !store.isComplete) startQuiltTicker();
+    else stopQuiltTicker();
+    return () => stopQuiltTicker();
+  }, [store.screen, store.isComplete]);
+
   // Keyboard handlers
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -160,6 +170,11 @@ export default function MistGame() {
           {store.screen === 'settings' && <SettingsScreen key="settings" />}
           {store.screen === 'farm' && <FarmScreen key="farm" />}
         </AnimatePresence>
+        <QuiltOverlay
+          open={store.quiltView}
+          onClose={() => store.setQuiltView(false)}
+          onPauseGame={(paused) => useMistStore.setState({ isPaused: paused })}
+        />
       </div>
     </TooltipProvider>
   );
@@ -406,6 +421,12 @@ function GameScreen({ canvasRef, setMobileDir }: { canvasRef: React.RefObject<HT
             <Button variant="ghost" size="sm" className="text-white/80 hover:text-white h-8 w-8 p-0"
               onClick={() => store.setScreen('level_select')}>
               ✕
+            </Button>
+            <Button variant="ghost" size="sm"
+              className="h-8 px-2 text-amber-200/90 hover:text-amber-100 hover:bg-amber-500/20 border border-amber-400/30"
+              title="Quilt View — see the game as a live spreadsheet"
+              onClick={() => store.setQuiltView(true)}>
+              🔮
             </Button>
             <span className="font-bold">{currentLevel.name}</span>
           </div>

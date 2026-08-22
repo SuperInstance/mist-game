@@ -1,5 +1,71 @@
 "use strict";
 (() => {
+  // ---- Quilt View (live sheet hosted by the mist-quilt worker) ----
+  const QUILT_VIEW_URL = "https://mist-quilt.casey-digennaro.workers.dev/view";
+  function openQuilt() {
+    closeQuilt();
+    const wrap = document.createElement("div");
+    wrap.id = "quilt-overlay";
+    wrap.innerHTML = `
+      <style>
+        #quilt-overlay { position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,.86); display:flex; flex-direction:column; }
+        #quilt-overlay .qbar { display:flex; align-items:center; gap:10px; padding:10px 16px; color:#fcd34d; font-weight:700; background:#0f172a; border-bottom:1px solid #1e293b; }
+        #quilt-overlay .qbar small { color:#94a3b8; font-weight:400; }
+        #quilt-overlay .qclose { margin-left:auto; background:#1e293b; color:#e2e8f0; border:none; border-radius:8px; padding:6px 12px; cursor:pointer; font-weight:700; }
+        #quilt-overlay iframe { flex:1; width:100%; border:none; background:#020617; }
+      </style>
+      <div class="qbar">🪡 QUILT VIEW <small>the game IS the lesson — watch the cells talk</small><button class="qclose">✕ Close</button></div>
+      <iframe src="${QUILT_VIEW_URL}" title="Quilt View"></iframe>`;
+    document.body.appendChild(wrap);
+    wrap.querySelector(".qclose").addEventListener("click", closeQuilt);
+    const esc = (e) => { if (e.key === "Escape") { closeQuilt(); window.removeEventListener("keydown", esc); } };
+    window.addEventListener("keydown", esc);
+  }
+  function closeQuilt() { document.getElementById("quilt-overlay")?.remove(); }
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest?.("[data-action='quilt-open']");
+    if (t) openQuilt();
+  });
+  // ---- Quilt ticker: feed the live sheet at 2 Hz while a level runs ----
+  const QUILT_URL = "https://mist-quilt.casey-digennaro.workers.dev";
+  const headingFrom = (facing, vx, vy) => {
+    if (Math.abs(vx) < 0.01 && Math.abs(vy) < 0.01)
+      return { up: 0, right: 90, down: 180, left: 270 }[facing] ?? 0;
+    let deg = (Math.atan2(vx, -vy) * 180) / Math.PI;
+    return Math.round(((deg % 360) + 360) % 360);
+  };
+  let lastAudioEvent = "\u2014", lastInPen = -1, lastDisc = -1, lastBarks = -1;
+  const quiltTick = async () => {
+    try {
+      const st = useMistStore.getState();
+      if (st.screen !== "game" || st.isComplete) return;
+      const d = st.dog, px = [], py = [];
+      for (const sh of st.sheep || []) { px.push(+sh.pos.x.toFixed(1)); py.push(+sh.pos.y.toFixed(1)); }
+      if (d?.isBarking) lastAudioEvent = "bark";
+      else if (st.sheepInPen !== lastInPen) { if (lastInPen >= 0) lastAudioEvent = "pen_success"; lastInPen = st.sheepInPen; }
+      else if (st.discoveriesThisLevel.length !== lastDisc) { if (lastDisc >= 0) lastAudioEvent = "discover"; lastDisc = st.discoveriesThisLevel.length; }
+      else if (st.barksUsed !== lastBarks) { if (lastBarks >= 0) lastAudioEvent = "bark"; lastBarks = st.barksUsed; }
+      else if (Math.hypot(d?.vel?.x || 0, d?.vel?.y || 0) > 0.05) lastAudioEvent = "step_grass";
+      const cells = {
+        "dog.x": +(d?.pos?.x ?? 0).toFixed(2), "dog.y": +(d?.pos?.y ?? 0).toFixed(2),
+        "dog.heading": headingFrom(d?.facing ?? "down", d?.vel?.x ?? 0, d?.vel?.y ?? 0),
+        "dog.vx": +(d?.vel?.x ?? 0).toFixed(2), "dog.vy": +(d?.vel?.y ?? 0).toFixed(2),
+        "dog.stamina": Math.round(d?.stamina ?? 0), "dog.isBarking": !!d?.isBarking, "dog.barksUsed": st.barksUsed,
+        "flock.count": px.length, "flock.inPen": st.sheepInPen, "flock.lost": st.sheepLost,
+        "flock.px": px, "flock.py": py,
+        "weather.current": st.weather?.current ?? "clear", "weather.intensity": +(st.weather?.intensity ?? 0).toFixed(2),
+        "weather.windX": +(st.weather?.windDir?.x ?? 0).toFixed(2), "weather.windY": +(st.weather?.windDir?.y ?? 0).toFixed(2),
+        "level.name": st.currentLevel?.name ?? "\u2014", "level.timer": +(st.timer ?? 0).toFixed(1),
+        "quest.discoveries": st.discoveriesThisLevel?.length ?? 0,
+        "tts.state": st.currentDialog ? "speaking" : "idle",
+        "tts.speaker": st.currentDialog?.speaker ?? "\u2014", "tts.text": st.currentDialog?.text ?? "",
+        "audio.lastEvent": lastAudioEvent, "audio.events": lastAudioEvent === "\u2014" ? 0 : 1,
+        "teach.unlocked": st.saveData?.unlockedSkills?.length ?? 0,
+      };
+      await fetch(QUILT_URL + "/tick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cells }) });
+    } catch { /* offline: the game never waits on the sheet */ }
+  };
+  setInterval(quiltTick, 500);
   // node_modules/zustand/esm/vanilla.mjs
   var createStoreImpl = (createState) => {
     let state;
@@ -4395,6 +4461,7 @@
       <div class="hud hud-top">
         <div class="hud-left">
           <button class="btn btn-ghost hud-quit" data-action="nav" data-arg="level_select">✕</button>
+          <button class="btn btn-ghost hud-quit" data-action="quilt-open" title="Quilt View — the game as a live spreadsheet">🔮</button>
           <span class="hud-level-name" data-hud="name"></span>
         </div>
         <div class="hud-right">
