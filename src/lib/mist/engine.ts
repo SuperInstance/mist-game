@@ -44,7 +44,7 @@ export interface MistStore extends GameState {
   completeLevel: () => void;
   unlockSkillAction: (skillId: string) => void;
   resetSave: () => void;
-  setSandboxParam: (key: string, value: number | boolean) => void;
+  setSandboxParam: (key: string, value: number | boolean | string) => void;
 }
 
 const DEFAULT_INPUT: InputState = {
