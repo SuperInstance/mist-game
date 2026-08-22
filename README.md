@@ -31,6 +31,18 @@ Other useful scripts:
 Player progress for the live game is stored in `localStorage`; the Prisma/SQLite
 layer backs a legacy server-side save API (`/api/save`, `/api/load`).
 
+## Play It in the Browser — No Install
+
+**`web/` is a standalone, zero-dependency build of the whole game.** Open
+`web/index.html` directly (double-click — it works over `file://`), or serve the
+folder with any static server. No Node, no database, no network: the real
+engine from `src/lib/mist/` is bundled as-is, progress persists in
+`localStorage`, and the legacy teachings live on in a **Teachings Codex**
+screen. Sources are in `web-src/` (vanilla TypeScript, esbuild-bundled — see
+`web-src/README.md`).
+
+> Live: [mist-game.pages.dev](https://mist-game.pages.dev/)
+
 ## What You Do
 
 - **Herd levels** — 12 story levels across 4 ranks (*Apprentice Pup → Elder
@@ -91,6 +103,8 @@ src/
     ├── db.ts       # Prisma client singleton
     └── utils.ts    # cn() helper
 prisma/schema.prisma # GameSave model (legacy save API)
+web/                # STANDALONE static build — open web/index.html, play
+web-src/            # vanilla TS sources for the web build (esbuild)
 ```
 
 ## Notes
@@ -98,3 +112,9 @@ prisma/schema.prisma # GameSave model (legacy save API)
 - Runs fully client-side; the Prisma-backed API routes are only used by the
   legacy save system and need `prisma db push` before first use.
 - Kid-first design: no external accounts, no network calls, no analytics.
+
+## Provenance & License
+
+Built by the captain's other agents — multiple AI crews working in parallel on
+the engine, content, and this standalone web port. MIT licensed (see
+`LICENSE`).
