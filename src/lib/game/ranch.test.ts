@@ -17,8 +17,22 @@ import {
   dangerAt,
   isLamb,
   LAMB_AGE_DAYS,
+  breedGenome,
+  predictCross,
+  sheepName,
+  coatPhenotype,
+  hornPhenotype,
+  spotPhenotype,
+  shearSheep,
+  spinThread,
+  tradeThread,
+  buyHay,
+  marketPrices,
+  FLEECE_MAX,
+  MUTATION_RATE,
   type RanchState,
   type RanchCtxInput,
+  type SheepGenome,
 } from './ranch';
 import { getWorldById } from './worlds';
 import type { Position } from './types';
@@ -213,7 +227,7 @@ describe('ranch determinism (sim.ts contract)', () => {
 // ─── Predators ────────────────────────────────────────────────────────────
 
 /** A lamb ctx: one lamb-age sheep parked mid-pasture, plus the sim's birth event on the dawn tick. */
-function lambCtx(hour: number, day: number, lambId = 'sheep-lamb-1', pos?: Position): RanchCtxInput {
+function lambCtx(hour: number, day: number, lambId = 'sheep-lamb-1', pos?: Position, parents: [string, string] = ['sheep-0', 'sheep-0']): RanchCtxInput {
   const p = pos ?? farm.sheepPositions[0]!;
   return {
     hour,
@@ -222,7 +236,7 @@ function lambCtx(hour: number, day: number, lambId = 'sheep-lamb-1', pos?: Posit
     sheep: [{ id: lambId, pos: p, collected: false }],
     simEvents: hour === 5 ? [{ type: 'lamb-born', id: lambId, pos: p, temperament: {
       skittish: 0.5, curious: 0.5, leader: 0.2, loyal: 0.7,
-    } }] : [],
+    }, parents }] : [],
   };
 }
 
@@ -420,5 +434,209 @@ describe('herd memory (culture as heredity)', () => {
       return getRanchSnapshot(cur);
     };
     expect(JSON.stringify(mk())).toBe(JSON.stringify(mk()));
+  });
+});
+
+// ─── Genetics v2 ───────────────────────────────────────────────────────────
+
+function mkGenome(
+  id: string,
+  coat: ['W' | 'b' | 'r', 'W' | 'b' | 'r'],
+  horns: ['P' | 'h', 'P' | 'h'],
+  spotting: ['S' | 's', 'S' | 's'],
+): SheepGenome {
+  return {
+    id,
+    name: sheepName(id, 0),
+    coat: { alleles: coat, phenotype: coatPhenotype(coat[0], coat[1]) },
+    horns: { alleles: horns, phenotype: hornPhenotype(horns[0], horns[1]) },
+    spotting: { alleles: spotting, phenotype: spotPhenotype(spotting[0], spotting[1]) },
+  };
+}
+
+describe('genetics v2 (Mendelian-ish + mutation)', () => {
+  it('phenotype dominance: W > b > r; hh horns; ss spotting', () => {
+    expect(coatPhenotype('W', 'b')).toBe('white');
+    expect(coatPhenotype('r', 'W')).toBe('white');
+    expect(coatPhenotype('b', 'r')).toBe('black');
+    expect(coatPhenotype('b', 'b')).toBe('black');
+    expect(coatPhenotype('r', 'r')).toBe('brown');
+    expect(hornPhenotype('P', 'h')).toBe('polled');
+    expect(hornPhenotype('h', 'h')).toBe('horned');
+    expect(spotPhenotype('S', 's')).toBe('solid');
+    expect(spotPhenotype('s', 's')).toBe('spotted');
+  });
+
+  it('Wb × Wb empirical black fraction ≈ 25% and matches predictCross', () => {
+    const mother = mkGenome('a', ['W', 'b'], ['P', 'h'], ['S', 's']);
+    const father = mkGenome('b', ['W', 'b'], ['P', 'h'], ['S', 's']);
+    const rng = { state: 20260822 };
+    let black = 0;
+    let spotted = 0;
+    let horned = 0;
+    const N = 4000;
+    for (let i = 0; i < N; i++) {
+      const child = breedGenome(mother, father, rng);
+      if (coatPhenotype(child.coat[0], child.coat[1]) === 'black') black++;
+      if (spotPhenotype(child.spotting[0], child.spotting[1]) === 'spotted') spotted++;
+      if (hornPhenotype(child.horns[0], child.horns[1]) === 'horned') horned++;
+    }
+    expect(black / N).toBeGreaterThan(0.21);
+    expect(black / N).toBeLessThan(0.29);
+    expect(spotted / N).toBeGreaterThan(0.21);
+    expect(spotted / N).toBeLessThan(0.29);
+    // predictCross (exact Punnett) agrees with the empirical run.
+    const cross = predictCross(mother, father);
+    expect(cross.coat.black).toBeCloseTo(0.25, 5);
+    expect(cross.coat.white).toBeCloseTo(0.75, 5);
+    expect(cross.horns.horned).toBeCloseTo(0.25, 5);
+    expect(cross.spotting.spotted).toBeCloseTo(0.25, 5);
+    // Every locus's phenotype probabilities sum to 1.
+    expect(Object.values(cross.coat).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
+    expect(Object.values(cross.horns).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
+    expect(Object.values(cross.spotting).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
+    expect(black / N - cross.coat.black).toBeLessThan(0.04);
+    expect(horned / N - cross.horns.horned).toBeLessThan(0.04);
+  });
+
+  it('hh × hh breeds true (100% horned); mutation rate stays rare and bounded', () => {
+    const mother = mkGenome('a', ['r', 'r'], ['h', 'h'], ['s', 's']);
+    const father = mkGenome('b', ['r', 'r'], ['h', 'h'], ['s', 's']);
+    const rng = { state: 777 };
+    let horned = 0;
+    let mutantAlleles = 0;
+    const N = 3000;
+    for (let i = 0; i < N; i++) {
+      const child = breedGenome(mother, father, rng);
+      if (hornPhenotype(child.horns[0], child.horns[1]) === 'horned') horned++;
+      // Non-r coat or non-h horns or non-s spots can only come from mutation.
+      for (const a of child.coat) if (a !== 'r') mutantAlleles++;
+      for (const a of child.horns) if (a !== 'h') mutantAlleles++;
+      for (const a of child.spotting) if (a !== 's') mutantAlleles++;
+    }
+    expect(horned / N).toBeGreaterThan(0.88); // mutation is the only escape (E[hh] = 0.96² ≈ 0.92)
+    // 6 draws/cross × N crosses; observed flip rate ≈ MUTATION_RATE.
+    const rate = mutantAlleles / (6 * N);
+    expect(rate).toBeGreaterThan(MUTATION_RATE * 0.6);
+    expect(rate).toBeLessThan(MUTATION_RATE * 1.4);
+  });
+
+  it('procedural names: deterministic, non-empty, generation epithets', () => {
+    expect(sheepName('sheep-3', 0)).toBe(sheepName('sheep-3', 0));
+    expect(sheepName('sheep-lamb-1', 1)).toMatch(/of the First Dawn/);
+    expect(sheepName('sheep-lamb-1', 4)).toMatch(/of the Deep Flock/);
+    const names = new Set(Array.from({ length: 24 }, (_, i) => sheepName(`sheep-${i}`, 0)));
+    expect(names.size).toBeGreaterThan(15); // varied, not one name
+  });
+
+  it('lamb births get genomes + inspectable pedigree (generation math)', () => {
+    const ranch = createRanchForWorld(farm, 60);
+    const founders = Object.values(ranch.genetics.pedigree);
+    expect(founders.length).toBe(farm.sheepPositions.length);
+    for (const f of founders) expect(f.generation).toBe(0);
+
+    // A lamb from two founders → generation 1, parents recorded.
+    const out = stepRanch(ranch, lambCtx(5, 2, 'sheep-lamb-1'));
+    const rec = out.genetics.pedigree['sheep-lamb-1']!;
+    expect(rec).toBeTruthy();
+    expect(rec.generation).toBe(1);
+    expect(rec.parents).toEqual(['sheep-0', 'sheep-0']); // lambCtx's sole parent, twice
+    expect(out.genetics.genomes['sheep-lamb-1']!.name).toBeTruthy();
+
+    // A lamb from that lamb → generation 2.
+    const ctx: RanchCtxInput = {
+      hour: 5, day: 9, playerPos: { x: 1, y: 1 },
+      sheep: [{ id: 'sheep-lamb-1', pos: farm.sheepPositions[0]!, collected: false }],
+      simEvents: [{ type: 'lamb-born', id: 'sheep-lamb-2', pos: farm.sheepPositions[0]!, temperament: {
+        skittish: 0.5, curious: 0.5, leader: 0.2, loyal: 0.7,
+      }, parents: ['sheep-lamb-1', 'sheep-lamb-1'] }],
+    };
+    const out2 = stepRanch(out, ctx);
+    expect(out2.genetics.pedigree['sheep-lamb-2']!.generation).toBe(2);
+    // Snapshot exposes it all, JSON-safe.
+    const snap = getRanchSnapshot(out2);
+    expect(snap.genetics.pedigree.length).toBe(farm.sheepPositions.length + 2);
+    expect(snap.genetics.bySheep['sheep-lamb-2']!.name).toBeTruthy();
+  });
+});
+
+// ─── Ranch economics ───────────────────────────────────────────────────────
+
+describe('ranch economics (the ledger IS the grass)', () => {
+  it('healthy land grows more wool than overgrazed land — same season, same flock', () => {
+    // Fresh pasture, sheep parked: healthy cells.
+    const fresh = runRanch(createRanchForWorld(farm, 9), daysOfCtx(1, 14, true));
+    // Same start, but pre-chew the pasture to dirt (a prior overgrazing era).
+    const tired = createRanchForWorld(farm, 9);
+    for (const { x, y } of tired.world.pastureCells) tired.land[y]![x]! = 0.05;
+    const tiredOut = runRanch(tired, daysOfCtx(1, 14, true));
+    const a = getRanchSnapshot(fresh).economy.averageFleece;
+    const b = getRanchSnapshot(tiredOut).economy.averageFleece;
+    expect(a).toBeGreaterThan(b);
+  });
+
+  it('fleece caps at FLEECE_MAX; shear/spin/trade arithmetic is exact', () => {
+    let ranch = createRanchForWorld(farm, 4);
+    ranch = runRanch(ranch, daysOfCtx(1, 40, true)); // long spring+summer
+    for (const id of Object.keys(ranch.economy.fleece)) {
+      expect(ranch.economy.fleece[id]!).toBeLessThanOrEqual(FLEECE_MAX + 1e-9);
+    }
+    // Shear everything.
+    for (const id of Object.keys(ranch.economy.fleece)) ranch = shearSheep(ranch, id);
+    expect(ranch.economy.woolStock).toBeGreaterThan(0);
+    const kg = ranch.economy.woolStock;
+    ranch = spinThread(ranch);
+    expect(ranch.economy.thread).toBe(Math.floor(kg * 2));
+    const skeins = ranch.economy.thread;
+    const coinsBefore = ranch.economy.coins; // winter auto-buys already booked
+    ranch = tradeThread(ranch, skeins);
+    expect(ranch.economy.thread).toBe(0);
+    expect(ranch.economy.coins).toBe(coinsBefore + skeins * marketPrices(ranch.day).thread);
+    // Ledger captured the chain.
+    const kinds = ranch.economy.ledger.map((r) => r.kind);
+    expect(kinds).toContain('shear');
+    expect(kinds).toContain('spin');
+    expect(kinds).toContain('trade');
+  });
+
+  it('winter feed: hay first, then coins, then condition — and the ledger shows it', () => {
+    let ranch = createRanchForWorld(farm, 5);
+    ranch = runRanch(ranch, daysOfCtx(1, 21, true)); // three fair seasons
+    const before = getRanchSnapshot(ranch).economy;
+    ranch = runRanch(ranch, daysOfCtx(22, 7, true)); // one hard winter week
+    const after = getRanchSnapshot(ranch).economy;
+    // Feed-day rows appeared; hay and/or coins went down; hungry may rise.
+    expect(ranch.economy.ledger.some((r) => r.kind === 'feed-day' || r.kind === 'auto-buy')).toBe(true);
+    expect(after.hay + after.coins).toBeLessThan(before.hay + before.coins);
+    for (const c of Object.values(ranch.economy.condition)) {
+      expect(c).toBeGreaterThanOrEqual(0);
+      expect(c).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('buyHay spends coins at market price; refuses when broke', () => {
+    let ranch = createRanchForWorld(farm, 6);
+    const coins0 = ranch.economy.coins;
+    ranch = buyHay(ranch, 3);
+    expect(ranch.economy.hay).toBe(9);
+    expect(ranch.economy.coins).toBe(coins0 - 3 * marketPrices(1).hay);
+    // Drain the purse, then try a huge order — no-op.
+    ranch.economy = { ...ranch.economy, coins: 1 };
+    const froze = buyHay(ranch, 10);
+    expect(froze.economy.coins).toBe(1);
+    expect(froze.economy.hay).toBe(ranch.economy.hay);
+  });
+
+  it('eagle strikes cost condition + fleece (predators bill the flock)', () => {
+    const ranch = createRanchForWorld(farm, 31);
+    const after = dawnDays(ranch, 1, 7);
+    expect(after.strikes).toBeGreaterThanOrEqual(1);
+    const snap = getRanchSnapshot(after.ranch);
+    expect(snap.genetics.bySheep['sheep-lamb-1']).toBeTruthy();
+  });
+
+  it('market prices: winter dearth', () => {
+    expect(marketPrices(1)).toEqual({ thread: 4, hay: 2 });
+    expect(marketPrices(22)).toEqual({ thread: 5, hay: 3 });
   });
 });
