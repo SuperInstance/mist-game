@@ -269,8 +269,8 @@ export type RanchEvent =
   | { type: 'eagle-strike'; lambId: string; pos: Position }
   | { type: 'eagle-deterred'; lambId: string }
   | { type: 'eagle-dodged'; lambId: string }
-  | { type: 'bear-arrived'; pos: Position }
-  | { type: 'bear-left' }
+  | { type: 'bear-arrived'; pos: Position; day: number }
+  | { type: 'bear-left'; day: number }
   | { type: 'bear-scare'; sheepId: string; pos: Position }
   | { type: 'lamb-genome'; id: string; name: string }
   | { type: 'memory-transferred'; lambId: string; wariness: number }
@@ -624,7 +624,7 @@ function stepBear(ranch: RanchState, ctx: RanchCtxInput, mods: SeasonMods, event
       bear.present = false;
       bear.pos = null;
       bear.scared = {};
-      events.push({ type: 'bear-left' });
+      events.push({ type: 'bear-left', day: ctx.day });
       return;
     }
     // Scare sheep grazing within 2 cells of the honey-tree (once per visit).
@@ -649,7 +649,7 @@ function stepBear(ranch: RanchState, ctx: RanchCtxInput, mods: SeasonMods, event
     bear.pos = { ...honey };
     bear.scared = {};
     writeDanger(ranch, honey, BEAR_RADIUS, BEAR_DANGER);
-    events.push({ type: 'bear-arrived', pos: { ...honey } });
+    events.push({ type: 'bear-arrived', pos: { ...honey }, day: ctx.day });
   }
 }
 
