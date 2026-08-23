@@ -21,7 +21,7 @@ interface InstrumentPanelProps {
 }
 
 interface ChartSpec {
-  key: 'cohesion' | 'herdRadius' | 'noise' | 'light';
+  key: 'cohesion' | 'herdRadius' | 'noise' | 'light' | 'landHealth' | 'grass';
   label: string;
   color: string;
   min?: number;
@@ -34,6 +34,8 @@ const CHARTS: ChartSpec[] = [
   { key: 'herdRadius', label: 'Herd Radius', color: '#C1633B', min: 0, fmt: (v) => `${v.toFixed(1)} c` },
   { key: 'noise', label: 'Noise Level', color: '#2F5233', min: 0, max: 1, fmt: (v) => `${Math.round(v * 100)}%` },
   { key: 'light', label: 'Light Level', color: '#E8A33D', min: 0, max: 1, fmt: (v) => `${Math.round(v * 100)}%` },
+  { key: 'landHealth', label: 'Land Health', color: '#8B6F47', min: 0, max: 1, fmt: (v) => `${Math.round(v * 100)}%` },
+  { key: 'grass', label: 'Grass Height', color: '#7FAF7E', min: 0, max: 1, fmt: (v) => `${Math.round(v * 100)}%` },
 ];
 
 function Spark({ runRef, spec }: { runRef: React.RefObject<LabRun | null>; spec: ChartSpec }) {

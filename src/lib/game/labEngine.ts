@@ -196,6 +196,10 @@ export interface LabRun {
   sheep: LabSheep[];
   dog: LabDog;
   grass: number[][];            // 0..1 height per cell
+  landHealth: number;           // 0..1 — soil condition (the land's memory)
+  grazableCells: number;        // cells that grow grass (K estimate input)
+  lastLandBand: number;         // last announced land band (2=ok, 1=tiring, 0=bare)
+  history: LineageEvent[];      // dawns + lambs (the lineage log)
   samples: LabSample[];
   freeSheep: number[];          // parallel to samples — free (unpenned) count
   wolfPanics: Array<{ t: number; hour: number }>;
@@ -261,6 +265,9 @@ export function createLabRun(params: LabParams): LabRun {
     }
   }
 
+  let grazableCells = 0;
+  for (const row of grass) for (const h of row) if (h > 0) grazableCells++;
+
   const run: LabRun = {
     params: { ...params, mix: { ...params.mix } },
     world,
@@ -271,6 +278,10 @@ export function createLabRun(params: LabParams): LabRun {
     sheep,
     dog: { x: 2, y: 2, facing: 'down', barkFlash: 0, lastBarkTime: -99, lastBarkDir: null },
     grass,
+    landHealth: 1,
+    grazableCells,
+    lastLandBand: 2,
+    history: [],
     samples: [],
     freeSheep: [],
     wolfPanics: [],
@@ -414,6 +425,46 @@ export function computeMetrics(run: LabRun): LabMetrics {
 
 // ─── Stepping ──────────────────────────────────────────────────────────────
 
+// ─── Grazing & land (the Mellon wing) ─────────────────────────────────────
+
+/** Grass a free sheep eats per second (matches the graze term below). */
+export const GRAZE_RATE = 0.35;
+
+/** Land-health threshold: recovery wants a rested, green meadow. */
+const RECOVER_MEAN = 0.5;
+
+/**
+ * Carrying capacity, K — the teaching number. How many sheep this meadow can
+ * feed sustainably at the current regrowth rate and soil condition:
+ *   K = (cells × regrowth per cell per second × soil factor) / graze per sheep.
+ * Emergence made countable: the flock starves or thrives depending on which
+ * side of K it stands. An estimate — sun-blessed cells regrow faster, so the
+ * real meadow is a shade kinder than the number.
+ */
+export function estimateCarryingCapacity(
+  grazableCells: number,
+  grassRegrowth: number,
+  landHealth: number,
+): number {
+  const supply = grazableCells * grassRegrowth * 0.03 * (0.15 + 0.85 * landHealth);
+  return GRAZE_RATE > 0 ? supply / GRAZE_RATE : 0;
+}
+
+/** Mean grass height; over ALL grazable cells when told how many there are
+ *  (bare-but-alive cells included — desertification must stay visible), else
+ *  over the cells currently growing. */
+export function meanGrass(grass: number[][], grazableCells?: number): number {
+  let sum = 0;
+  let n = 0;
+  for (const row of grass) {
+    for (const h of row) {
+      if (h > 0) { sum += h; n++; }
+    }
+  }
+  const denom = grazableCells && grazableCells > 0 ? grazableCells : n;
+  return denom > 0 ? sum / denom : 0;
+}
+
 export interface LabInput {
   /** Pointer target in grid units (dog walks there); null = stay. */
   pointer: Position | null;
@@ -447,6 +498,11 @@ function stepSheep(run: LabRun, s: LabSheep, leaderId: string | null, dt: number
   const sunAtSheep = simCtx.weather.sunAt(s.x, s.y);
 
   // ── Neighbor forces (classic boids) ──
+  // The land pushes back: a tired meadow scatters the flock — cohesion
+  // weakens and hungry sheep range wider for grass (the Mellon lesson:
+  // carrying capacity shows up in the flock's shape, not just the grass).
+  const landFactor = p.landFeedback ? (0.4 + 0.6 * run.landHealth) : 1;
+  const hunger = p.landFeedback ? (1 - run.landHealth) : 0;
   let sepX = 0, sepY = 0, aliX = 0, aliY = 0, cohX = 0, cohY = 0, n = 0;
   for (const o of run.sheep) {
     if (o === s || o.penned) continue;
@@ -469,8 +525,8 @@ function stepSheep(run: LabRun, s: LabSheep, leaderId: string | null, dt: number
     ay += p.separation * sepY * 2.2;
     ax += p.alignment * (aliX / n) * 0.8;
     ay += p.alignment * (aliY / n) * 0.8;
-    ax += p.cohesion * (cohX / n) * 0.55;
-    ay += p.cohesion * (cohY / n) * 0.55;
+    ax += p.cohesion * (cohX / n) * 0.55 * landFactor;
+    ay += p.cohesion * (cohY / n) * 0.55 * landFactor;
   }
 
   // ── Night huddle / sun scatter ──
@@ -506,8 +562,9 @@ function stepSheep(run: LabRun, s: LabSheep, leaderId: string | null, dt: number
     ay += ((dog.y - s.y) / dDog) * curious * 0.55;
   }
 
-  // ── Graze: curious sheep seek tall grass nearby ──
-  if (s.fleeing <= 0 && curious > 0.35) {
+  // ── Graze: curious sheep seek tall grass nearby; everyone forages when
+  //    the land is tired (hunger overrides curiosity) ──
+  if (s.fleeing <= 0 && (curious > 0.35 || hunger > 0.5)) {
     const gx = Math.floor(s.x);
     const gy = Math.floor(s.y);
     let bestH = run.grass[gy]?.[gx] ?? 0;
@@ -518,8 +575,8 @@ function stepSheep(run: LabRun, s: LabSheep, leaderId: string | null, dt: number
       if (h > bestH + 0.15) { bestH = h; bx = dx; by = dy; }
     }
     if (bx !== 0 || by !== 0) {
-      ax += bx * curious * 0.35;
-      ay += by * curious * 0.35;
+      ax += bx * (curious + hunger * 0.4) * 0.35;
+      ay += by * (curious + hunger * 0.4) * 0.35;
     }
   }
 
@@ -570,9 +627,9 @@ function stepSheep(run: LabRun, s: LabSheep, leaderId: string | null, dt: number
     ay = fy * 6;
   } else {
     s.fleeingFrom = null;
-    // Idle wander.
-    ax += (Math.random() - 0.5) * 1.1 * (isNight ? 0.4 : 1);
-    ay += (Math.random() - 0.5) * 1.1 * (isNight ? 0.4 : 1);
+    // Idle wander — hungry sheep on tired land wander further afield.
+    ax += (Math.random() - 0.5) * (1.1 + hunger * 1.8) * (isNight ? 0.4 : 1);
+    ay += (Math.random() - 0.5) * (1.1 + hunger * 1.8) * (isNight ? 0.4 : 1);
   }
 
   // ── Integrate velocity (steering = relaxed approach to target vel) ──
@@ -649,13 +706,39 @@ export function stepLabRun(run: LabRun, dtRaw: number, input: LabInput): LabRun 
     stepSheep(run, s, leaderId, dt, simCtx);
   }
 
-  // ── Grass: regrow (sun helps), sheep graze ──
-  const regrow = p.grassRegrowth * 0.03 * dt;
+  // ── Grass: regrow (sun helps), sheep graze; the land keeps score ──
+  const meanGrassNow = meanGrass(run.grass, run.grazableCells);
+  const soil = p.landFeedback ? (0.15 + 0.85 * run.landHealth) : 1;
+  // Land health, from grazing PRESSURE (demand vs supply — the carrying
+  // capacity lesson, felt): demand past supply tires the soil at a rate that
+  // grows with the overshoot; well under capacity, it heals slowly.
+  if (p.landFeedback) {
+    const supply = run.grazableCells * p.grassRegrowth * 0.03 * soil;
+    const demand = run.sheep.filter((s) => !s.penned).length * GRAZE_RATE;
+    const pressure = supply > 1e-9 ? demand / supply : 10;
+    if (pressure > 1) {
+      run.landHealth = clamp01(run.landHealth - 0.01 * Math.min(1, pressure - 1) * dt);
+    } else if (pressure < 0.6 && meanGrassNow > RECOVER_MEAN) {
+      run.landHealth = clamp01(run.landHealth + 0.006 * dt);
+    }
+    const band = run.landHealth > 0.6 ? 2 : run.landHealth > 0.3 ? 1 : 0;
+    if (band !== run.lastLandBand) {
+      run.lastLandBand = band;
+      run.events.unshift(
+        band === 1 ? '🟫 The land is tiring — grass comes back slower now'
+          : band === 0 ? '🏜 Bare earth spreads — the flock hunts for every blade'
+            : '🌱 The meadow breathes again');
+    }
+  }
+  const regrow = p.grassRegrowth * 0.03 * soil * dt;
   const sunCells = new Set(run.snapshot.weather.cells.filter((c) => c.kind === 'sun').map((c) => `${c.x},${c.y}`));
   for (let y = 0; y < LAB_WORLD_H; y++) {
     for (let x = 0; x < LAB_WORLD_W; x++) {
       if (run.grass[y]![x]! > 0) {
         run.grass[y]![x] = clamp01(run.grass[y]![x]! + regrow * (sunCells.has(`${x},${y}`) ? 2 : 1));
+      } else if (run.grass[y]![x]! === 0 && p.grassRegrowth > 0) {
+        // Bare soil revegetates at a tenth speed — desertification heals slow.
+        run.grass[y]![x] = Math.min(0.02, regrow * 0.1);
       }
     }
   }
@@ -663,7 +746,7 @@ export function stepLabRun(run: LabRun, dtRaw: number, input: LabInput): LabRun 
     if (s.penned) continue;
     const gx = Math.floor(s.x);
     const gy = Math.floor(s.y);
-    if (run.grass[gy]?.[gx]) run.grass[gy]![gx]! = clamp01(run.grass[gy]![gx]! - 0.35 * dt);
+    if (run.grass[gy]?.[gx]) run.grass[gy]![gx]! = clamp01(run.grass[gy]![gx]! - GRAZE_RATE * dt);
   }
 
   // ── Deep sim cadence: one step per dayLength seconds = one hour ──
@@ -687,10 +770,26 @@ export function stepLabRun(run: LabRun, dtRaw: number, input: LabInput): LabRun 
           variant: run.sheep.length % 4, barkPush: null,
         });
         run.events.unshift(`🐑 A lamb was born (gen ${next.flock.generations})`);
+        // Lineage log: parents + rolled temperament feed the Generations view.
+        run.history.push({
+          t: Math.round(run.runSeconds * 10) / 10,
+          day: next.dayNight.day,
+          hour: next.dayNight.hour,
+          kind: 'lamb',
+          id: ev.id,
+          parents: ev.parents ?? null,
+          temperament: { ...ev.temperament },
+        });
       } else if (ev.type === 'nightfall') {
         run.events.unshift(`🌙 Nightfall — day ${ev.day}`);
       } else if (ev.type === 'dawn') {
         run.events.unshift(`🌅 Dawn of day ${ev.day}`);
+        run.history.push({
+          t: Math.round(run.runSeconds * 10) / 10,
+          day: ev.day,
+          hour: 5,
+          kind: 'dawn',
+        });
       }
     }
   }
@@ -717,6 +816,8 @@ function sampleNow(run: LabRun): void {
     flockCount: m.flockCount,
     penned: Math.round(m.penned * 1000) / 1000,
     avgLoyalty: Math.round(m.avgLoyalty * 1000) / 1000,
+    landHealth: Math.round(run.landHealth * 1000) / 1000,
+    grass: Math.round(meanGrass(run.grass, run.grazableCells) * 1000) / 1000,
     day: run.sim.dayNight.day,
     hour: run.sim.dayNight.hour,
   });
@@ -795,6 +896,12 @@ function resizeFlock(run: LabRun, target: number): void {
     const id = `sheep-extra-${run.nextExtraId++}`;
     const t = blendToward(rollTemperament(run.rng, run.nextExtraId), run.params.mix, 0.5);
     run.sim.flock.temperaments[id] = t;
+    // A newcomer joins mid-run — logged for the lineage view (unknown parents).
+    run.history.push({
+      t: Math.round(run.runSeconds * 10) / 10, day: run.sim.dayNight.day,
+      hour: run.sim.dayNight.hour, kind: 'lamb', id, parents: null,
+      temperament: { ...t },
+    });
     // Spawn near the flock centroid.
     const m = computeMetrics(run);
     cur.push({
@@ -824,6 +931,7 @@ export interface LabViewmodel {
   showFlocks: boolean;
   penCells: Array<{ x: number; y: number }>;
   forecast: Array<{ tick: number; kind: string; intensity: number }>;
+  land: { health: number; grassMean: number; carryingCapacity: number; sheep: number; feedback: boolean };
 }
 
 const FLOCK_COLORS = ['#E8A33D', '#C1633B', '#7FAF7E', '#D98E73', '#A8B98A', '#8B6F47', '#F2C14E', '#5B8C5A'];
@@ -874,6 +982,13 @@ export function getLabViewmodel(run: LabRun): LabViewmodel {
     showFlocks: run.params.showFlocks,
     penCells: run.penCells,
     forecast: run.params.forecast ? run.snapshot.weather.forecast : [],
+    land: {
+      health: Math.round(run.landHealth * 1000) / 1000,
+      grassMean: Math.round(meanGrass(run.grass, run.grazableCells) * 1000) / 1000,
+      carryingCapacity: Math.round(estimateCarryingCapacity(run.grazableCells, run.params.grassRegrowth, run.landHealth) * 10) / 10,
+      sheep: run.sheep.filter((s) => !s.penned).length,
+      feedback: run.params.landFeedback,
+    },
   };
 }
 
