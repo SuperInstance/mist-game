@@ -36,6 +36,18 @@ import {
 } from './ranch';
 import { getWorldById } from './worlds';
 import type { Position } from './types';
+import type { SimEvent } from './sim';
+
+/** sim.ts's lamb-born events carry parents at runtime (the union type doesn't declare it). */
+function lambBorn(id: string, pos: Position, parents: [string, string]): SimEvent {
+  return {
+    type: 'lamb-born',
+    id,
+    pos,
+    temperament: { skittish: 0.5, curious: 0.5, leader: 0.2, loyal: 0.7 },
+    parents,
+  } as SimEvent;
+}
 
 // ─── Harness ────────────────────────────────────────────────────────────────
 
@@ -234,9 +246,7 @@ function lambCtx(hour: number, day: number, lambId = 'sheep-lamb-1', pos?: Posit
     day,
     playerPos: { x: 1, y: 1 },
     sheep: [{ id: lambId, pos: p, collected: false }],
-    simEvents: hour === 5 ? [{ type: 'lamb-born', id: lambId, pos: p, temperament: {
-      skittish: 0.5, curious: 0.5, leader: 0.2, loyal: 0.7,
-    }, parents }] : [],
+    simEvents: hour === 5 ? [lambBorn(lambId, p, parents)] : [],
   };
 }
 
@@ -547,9 +557,7 @@ describe('genetics v2 (Mendelian-ish + mutation)', () => {
     const ctx: RanchCtxInput = {
       hour: 5, day: 9, playerPos: { x: 1, y: 1 },
       sheep: [{ id: 'sheep-lamb-1', pos: farm.sheepPositions[0]!, collected: false }],
-      simEvents: [{ type: 'lamb-born', id: 'sheep-lamb-2', pos: farm.sheepPositions[0]!, temperament: {
-        skittish: 0.5, curious: 0.5, leader: 0.2, loyal: 0.7,
-      }, parents: ['sheep-lamb-1', 'sheep-lamb-1'] }],
+      simEvents: [lambBorn('sheep-lamb-2', farm.sheepPositions[0]!, ['sheep-lamb-1', 'sheep-lamb-1'])],
     };
     const out2 = stepRanch(out, ctx);
     expect(out2.genetics.pedigree['sheep-lamb-2']!.generation).toBe(2);
