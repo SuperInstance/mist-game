@@ -172,7 +172,7 @@ export interface WorldModel {
 
 export type SimEvent =
   | { type: 'teaching'; id: string }
-  | { type: 'lamb-born'; id: string; pos: Position; temperament: Temperament }
+  | { type: 'lamb-born'; id: string; pos: Position; temperament: Temperament; parents?: [string, string] }
   | { type: 'wolf-panic'; sheepId: string; wolfPos: Position }
   | { type: 'nightfall'; day: number }
   | { type: 'dawn'; day: number };
@@ -685,7 +685,7 @@ export function stepSim(sim: SimState, ctx: SimCtxInput): SimState {
           x: clamp(Math.round((a.pos.x + b.pos.x) / 2), 0, next.world.width - 1),
           y: clamp(Math.round((a.pos.y + b.pos.y) / 2), 0, next.world.height - 1),
         };
-        events.push({ type: 'lamb-born', id: lambId, pos, temperament });
+        events.push({ type: 'lamb-born', id: lambId, pos, temperament, parents: [a.id, b.id] });
       }
     }
     // Culture drift: the flock's temperament blends 3% toward its leader.

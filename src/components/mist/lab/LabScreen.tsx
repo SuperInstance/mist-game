@@ -35,10 +35,13 @@ import ScenarioBar from './ScenarioBar';
 import ExperimentMode from './ExperimentMode';
 import ChallengeBoard from './ChallengeBoard';
 import AskElderBark from './AskElderBark';
+import ExhibitWall from './ExhibitWall';
+import GenerationsView from './GenerationsView';
+import RanchPanel from './RanchPanel';
 import { STORY, paperPanel, FONT_STORY } from '@/components/mist/tokens';
 import { LAB_TAB_LINES, LAB_TEACHINGS, LAB_VERDICT_LINES, LAB_FAQ, LAB_CHALLENGE_HINTS } from '@/lib/game/labVoice';
 
-type Panel = 'console' | 'charts' | 'experiment' | 'challenges' | 'ask';
+type Panel = 'console' | 'charts' | 'experiment' | 'challenges' | 'ask' | 'wall' | 'generations' | 'ranch';
 
 const PANELS: Array<{ id: Panel; emoji: string; label: string }> = [
   { id: 'console', emoji: '🎚', label: 'Console' },
@@ -46,6 +49,9 @@ const PANELS: Array<{ id: Panel; emoji: string; label: string }> = [
   { id: 'experiment', emoji: '🧪', label: 'Experiment' },
   { id: 'challenges', emoji: '🏆', label: 'Challenges' },
   { id: 'ask', emoji: '🐕', label: 'Ask Bark' },
+  { id: 'wall', emoji: '🏛', label: 'Wall' },
+  { id: 'generations', emoji: '🧬', label: 'Genes' },
+  { id: 'ranch', emoji: '🌾', label: 'Ranch' },
 ];
 
 export default function LabScreen() {
@@ -60,7 +66,7 @@ export default function LabScreen() {
   const [medals, setMedals] = useState<LabMedals>(() => loadMedals());
   const [progress, setProgress] = useState<Record<string, ChallengeState>>({});
   const [elderCard, setElderCard] = useState<{ title: string; text: string } | null>(() => ({
-    title: 'Welcome to the Lab',
+    title: 'The Mellon Sandbox of Livestock',
     text: LAB_TEACHINGS[0]?.text ?? '',
   }));
 
@@ -221,6 +227,9 @@ export default function LabScreen() {
     experiment: <ExperimentMode runRef={runRef} params={params} onVerdict={onVerdict} />,
     challenges: <ChallengeBoard medals={medals} progress={progress} onHint={onChallengeHint} />,
     ask: <AskElderBark faq={LAB_FAQ} />,
+    wall: <ExhibitWall />,
+    generations: <GenerationsView runRef={runRef} onSpeak={speak} />,
+    ranch: <RanchPanel runRef={runRef} />,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [params, activeTab, annotations, medals, progress, uiTick]);
 

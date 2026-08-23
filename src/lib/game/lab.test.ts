@@ -20,7 +20,7 @@ import { LAB_FAQ } from './labVoice';
 function sample(partial: Partial<LabSample>): LabSample {
   return {
     t: 0, cohesion: 0.5, herdRadius: 4, noise: 0, light: 1, fog: 0,
-    flockCount: 1, penned: 0, avgLoyalty: 0.6, day: 1, hour: 8,
+    flockCount: 1, penned: 0, avgLoyalty: 0.6, landHealth: 1, grass: 0.7, day: 1, hour: 8,
     ...partial,
   };
 }

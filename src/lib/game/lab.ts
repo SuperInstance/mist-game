@@ -23,8 +23,8 @@
 
 // ─── Tabs & knobs ──────────────────────────────────────────────────────────
 
-export type LabTab = 'flock' | 'weather' | 'world' | 'behavior';
-export const LAB_TABS: LabTab[] = ['flock', 'weather', 'world', 'behavior'];
+export type LabTab = 'flock' | 'weather' | 'world' | 'behavior' | 'mellon';
+export const LAB_TABS: LabTab[] = ['flock', 'weather', 'world', 'behavior', 'mellon'];
 
 export type LabParamKind = 'slider' | 'toggle' | 'select';
 
@@ -60,6 +60,7 @@ export interface LabParams {
   wolfSpawn: boolean;      // wolves prowl at night
   penMode: boolean;        // pen corner active (penned fraction metric)
   seed: number;            // world seed — same seed, same meadow
+  landFeedback: boolean;   // land pushes back: overgraze → soil tires → flock scatters
   // ── Behavior ──
   mix: LabTemperamentMix;  // population temperament targets
   barkRadius: number;      // cells
@@ -85,6 +86,7 @@ export const LAB_PARAM_DEFAULTS: LabParams = {
   wolfSpawn: true,
   penMode: true,
   seed: 42,
+  landFeedback: true,
   mix: { skittish: 0.5, curious: 0.5, leader: 0.3, loyal: 0.6 },
   barkRadius: 3,
   barkNoise: 0,
@@ -131,6 +133,7 @@ export const LAB_PARAM_SPEC: LabParamSpecEntry[] = [
   { key: 'wolfSpawn', tab: 'world', label: 'Night Wolves', hint: 'Wolves prowl in from the edges at dark', kind: 'toggle' },
   { key: 'penMode', tab: 'world', label: 'Pen Corner', hint: 'A pen to herd into (penned % metric)', kind: 'toggle' },
   { key: 'seed', tab: 'world', label: 'Seed', hint: 'Same seed → same meadow, same weather', kind: 'slider', min: 1, max: 999, step: 1 },
+  { key: 'landFeedback', tab: 'world', label: 'Land Pushback', hint: 'Overgrazed land tires and the flock scatters — turn off to see the difference', kind: 'toggle' },
   // Behavior (mix sub-knobs are flattened as nested keys handled by the console)
   { key: 'mix.skittish', tab: 'behavior', label: 'Skittish Mix', hint: 'How flighty the flock\u2019s temper runs', kind: 'slider', min: 0, max: 1, step: 0.05 },
   { key: 'mix.curious', tab: 'behavior', label: 'Curious Mix', hint: 'How much they wander to investigate', kind: 'slider', min: 0, max: 1, step: 0.05 },
@@ -201,6 +204,7 @@ export function normalizeLabParams(raw: unknown): LabParams {
     wolfSpawn: bool(r.wolfSpawn, d.wolfSpawn),
     penMode: bool(r.penMode, d.penMode),
     seed: Math.round(num(r.seed, d.seed, 1, 999)),
+    landFeedback: bool(r.landFeedback, d.landFeedback),
     mix: {
       skittish: num(mixRaw.skittish, d.mix.skittish, 0, 1),
       curious: num(mixRaw.curious, d.mix.curious, 0, 1),
@@ -243,6 +247,7 @@ export function encodeLabParams(params: LabParams): string {
     params.wolfSpawn ? 1 : 0, params.penMode ? 1 : 0, params.seed,
     params.mix.skittish, params.mix.curious, params.mix.leader, params.mix.loyal,
     params.barkRadius, params.barkNoise, params.dayLength, params.timeOfDayStart,
+    params.landFeedback ? 1 : 0,
   ];
   return b64urlEncode(JSON.stringify(vals));
 }
@@ -262,6 +267,7 @@ export function decodeLabParams(encoded: string): LabParams | null {
       wolfSpawn: n(14) === 1, penMode: n(15) === 1, seed: n(16),
       mix: { skittish: n(17), curious: n(18), leader: n(19), loyal: n(20) },
       barkRadius: n(21), barkNoise: n(22), dayLength: n(23), timeOfDayStart: n(24),
+      landFeedback: n(25) === 1,
     });
   } catch {
     return null;
@@ -343,11 +349,13 @@ export interface LabSample {
   flockCount: number; // detected clusters (≥2 sheep within 2.5 cells)
   penned: number;     // 0..1 — fraction penned
   avgLoyalty: number; // 0..1 — mean loyalty temperament
+  landHealth: number; // 0..1 — soil condition (1 = thriving meadow)
+  grass: number;      // 0..1 — mean grass height over grazable cells
   day: number;
   hour: number;
 }
 
-export type LabMetricKey = 'cohesion' | 'herdRadius' | 'noise' | 'light' | 'fog' | 'flockCount' | 'penned' | 'avgLoyalty';
+export type LabMetricKey = 'cohesion' | 'herdRadius' | 'noise' | 'light' | 'fog' | 'flockCount' | 'penned' | 'avgLoyalty' | 'landHealth' | 'grass';
 
 export const LAB_METRIC_LABELS: Record<LabMetricKey, string> = {
   cohesion: 'flock cohesion',
@@ -358,6 +366,8 @@ export const LAB_METRIC_LABELS: Record<LabMetricKey, string> = {
   flockCount: 'flock count',
   penned: 'penned fraction',
   avgLoyalty: 'average loyalty',
+  landHealth: 'land health',
+  grass: 'grass height',
 };
 
 /** Ring-buffer cap for the sample log (~10 min at 1 Hz). */
@@ -419,11 +429,11 @@ const CONFIRM_MARGIN = 0.12; // ≥12% swing (of range) in expected direction
 const REFUTE_MARGIN = 0.12;  // ≥12% swing opposite
 const METRIC_RANGE: Record<LabMetricKey, number> = {
   cohesion: 1, herdRadius: 10, noise: 1, light: 1, fog: 1,
-  flockCount: 5, penned: 1, avgLoyalty: 1,
+  flockCount: 5, penned: 1, avgLoyalty: 1, landHealth: 1, grass: 1,
 };
 
 export function stampExperiment(rec: ExperimentRecord): ExperimentResult {
-  const keys: LabMetricKey[] = ['cohesion', 'herdRadius', 'noise', 'light', 'fog', 'flockCount', 'penned', 'avgLoyalty'];
+  const keys: LabMetricKey[] = ['cohesion', 'herdRadius', 'noise', 'light', 'fog', 'flockCount', 'penned', 'avgLoyalty', 'landHealth', 'grass'];
   const metrics: ExperimentMetricDelta[] = keys.map((key) => {
     const before = windowMean(rec.before, key);
     const after = windowMean(rec.after, key);

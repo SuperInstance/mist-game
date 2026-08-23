@@ -295,3 +295,41 @@ export const LAB_CHALLENGE_HINTS: Record<
   'one-mind':
     "No single sheep holds the answer. Step back far enough, and let the whole flock show you instead.",
 };
+
+// ─── The Mellon Sandbox of Livestock — the new wing's voice lines ──────────
+
+export const MELLON_VIEW_LINES: {
+  entrance: string;
+  exhibit: string;
+  generations: string;
+  ranch: string;
+  cross: string;
+  share: string;
+} = {
+  entrance:
+    "Welcome to the Mellon Sandbox of Livestock, little researcher — an exhibit the way a museum means it: everything behind the glass is alive, and every guess you hang on the wall stays hung. Out there the meadow asks the questions. In here, you do.",
+  exhibit:
+    "This is the exhibit wall, where guesses go when they're finished — the proud ones and the wrong ones side by side, because a careful wrong guess teaches more than a lucky right one ever will. Read a few. Every card here was somebody's brave question.",
+  generations:
+    "This is the flock's family album — founders on top, lambs below, every sheep a thread in the weave. Watch how a bold mother's boldness comes back in her daughter's lambs, softened or sharpened. Heredity is the meadow remembering itself, little one.",
+  ranch:
+    "Here's the ranch beneath the meadow — the season turning, the land keeping score, the ledger and the wolves all in one breath. A shepherd who reads only the sheep goes hungry by winter. Read the ground, the books, and the sky together.",
+  cross:
+    "Pick two sheep and I'll tell you what their lambs might wear — coat and horns and spots, written out in chances before any lamb is born. Old Gregor counted peas this way; we count sheep. Nobody's surprised by either.",
+  share:
+    "Hang it on the wall, then. A guess kept in your pocket teaches only you — a guess hung in public teaches every shepherd who stops to read it.",
+};
+
+/** Canned lines for the Ranch tab's channels — one per slow system. */
+export const RANCH_CHANNEL_LINES: Record<'season' | 'land' | 'economy' | 'danger' | 'memory', string> = {
+  season:
+    "The year has a shape, little one — spring fattens, summer dries, autumn fattens the fleeces, winter tests. Watch the whole wheel turn and you'll stop being surprised by any single spoke of it.",
+  land:
+    "The ground keeps books too. Graze it hard and it pays you back thin; let it breathe and it pays you back rich. The flock eats what the land can afford, not what the flock wants.",
+  economy:
+    "Wool becomes thread, thread becomes coins, coins become hay, hay becomes winter. Every number in that ledger is a blade of grass wearing a suit. Keep the books and the books keep you.",
+  danger:
+    "See those red lanes glowing on the map? That's where the flock has bled — and lambs are born already shy of them, without ever being told. The meadow's memory runs in the blood, little one.",
+  memory:
+    "A trained flock hears a shepherd differently than a wild one. Every dawn you work them, the next dawn works them a little less. Patience compounds, like interest, like grass.",
+};
