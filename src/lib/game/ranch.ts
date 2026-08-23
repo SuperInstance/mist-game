@@ -41,6 +41,21 @@
 //  getRanchSnapshot(ranch)           → RanchSnapshot cell-level deltas, JSON-safe
 //  shearSheep / spinThread / tradeThread / buyHay / trainBark → RanchState
 //      (pure commands — the store calls them on player actions)
+//  predictCross(mother, father)      → exact Punnett probabilities per locus
+//      (the Lab's /breed advisor reads genomes + pedigree + this)
+//
+//  getRanchSnapshot(ranch) → RanchSnapshot sections (all plain JSON data):
+//    • season    — name, dayOfYear/dayOfSeason, daysUntilNext, mod table
+//    • land      — per-cell quality, averageHealth, degraded/recovering counts
+//    • predators — eagle (dawn stoop), bear (autumn haunt, daysLeft), and the
+//                  inherited dangerHeatmap (cells ≥ 0.05 — ghost-red lanes)
+//    • memory    — barkTraining, barkReach (0.6..1.4), top grazing patches,
+//                  flock wariness, lamb memory-transfer count
+//    • genetics  — bySheep visible traits (name/coat/horns/spotting/fleece/
+//                  condition), generations, mutations, full pedigree records
+//    • economy   — coins/wool/thread/hay, seasonal prices, feedCostPerDay,
+//                  average condition/fleece, hungry count, ledger rows
+//    • renderHints — winter snowCells, summer dryGrassCells, honeyTree, barn
 //
 //  The ranch ticks IN LOCKSTEP with sim.ts: feed it the sim's hour/day and
 //  the sim's event list each cadence tick (see RANCH_STORE_SEAM below). Lamb
