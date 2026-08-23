@@ -67,6 +67,7 @@
 
 import type { Position, WorldDef } from './types';
 import { CellType } from './types';
+import type { SimEvent } from './sim';
 
 // ─── Deterministic RNG (mulberry32 — same family as sim.ts, own stream) ────
 
@@ -204,6 +205,63 @@ const REGROWTH_BASE = 0.0022;
 /** Below this quality a cell is "degraded" (yields suffer, ledger shows it). */
 const DEGRADED_BELOW = 0.35;
 
+// ─── Predator + memory tuning ─────────────────────────────────────────
+
+/** Lambs stay "lambs" (eagle-vulnerable) for this many days after birth. */
+export const LAMB_AGE_DAYS = 6;
+/** Danger written at an eagle strike (falloff by chebyshev distance). */
+const EAGLE_DANGER = 0.55;
+const EAGLE_RADIUS = 3;
+/** Danger written around the bear's honey-tree haunt. */
+const BEAR_DANGER = 0.4;
+const BEAR_RADIUS = 4;
+/** The bear stays this many days before moving on. */
+const BEAR_VISIT_DAYS = 3;
+/** Per-dawn decay of the danger heatmap — memory fades, slowly. */
+const DANGER_DECAY = 0.985;
+/** Per-dawn decay of grazing-patch memory. */
+const PATCH_DECAY = 0.99;
+/** A cell counts as "known danger" at this heatmap level. */
+const DANGER_KNOWN = 0.35;
+/** A trained flock (barkTraining > this) deters dawn eagles outright. */
+const BARK_DETERS_EAGLE = 0.5;
+/** Each successful bark command adds this much training (caps at 1). */
+const BARK_TRAIN_STEP = 0.05;
+/** Sheep within this chebyshev radius of a strike grow warier. */
+const WARINESS_RADIUS = 4;
+
+// ─── Herd memory ───────────────────────────────────────────────────────
+
+/**
+ * What the flock knows and hands down. Grazing-patch knowledge, the danger
+ * heatmap and bark-training persist across dawns; lambs inherit a blend —
+ * culture as heredity: a lamb born wary of a ridge it has never seen.
+ */
+export interface FlockMemory {
+  /** Bark discipline 0..1 — raised by trainBark, never decays (investment compounds). */
+  barkTraining: number;
+  /** Per-cell grazing-patch esteem 0..1 (where the good grass was). */
+  patches: number[][];
+  /** Total lamb-memory transfers performed (the elders' tales counter). */
+  transfers: number;
+}
+
+/** Predator actors. The eagle stoops at dawn; the bear haunts the honey-tree. */
+export interface PredatorState {
+  eagle: {
+    /** True only on the dawn tick the stoop resolves (render the shadow). */
+    active: boolean;
+    pos: Position | null;
+  };
+  bear: {
+    present: boolean;
+    arrivedDay: number;
+    pos: Position | null;
+    /** Sheep already scared this visit (one scare each — it learns too). */
+    scared: Record<string, boolean>;
+  };
+}
+
 // ─── State ─────────────────────────────────────────────────────────────────
 
 export type RanchEvent =
@@ -234,6 +292,16 @@ export interface RanchState {
   land: number[][];
   /** Per-cell all-time minimum quality (recovery reporting). */
   landMin: number[][];
+  /** Inherited danger heatmap 0..1 — strikes write it, dawns fade it, lambs receive it. */
+  danger: number[][];
+  /** Per-sheep wariness 0..1 (individual memory of predation). */
+  wariness: Record<string, number>;
+  /** Day each sheep was born (founders: day 0; lambs: the sim's birth dawn). */
+  birthDay: Record<string, number>;
+  /** The flock's shared, handed-down knowledge. */
+  memory: FlockMemory;
+  /** Eagle + bear state. */
+  predators: PredatorState;
   /** Events produced by the most recent stepRanch — read, react, move on. */
   events: RanchEvent[];
 }
@@ -246,6 +314,17 @@ export interface RanchCtxInput {
   day: number;
   playerPos: Position;
   sheep: ReadonlyArray<{ id: string; pos: Position; collected: boolean }>;
+  /** sim.ts's most recent events (lamb births roll THERE; the ranch answers). */
+  simEvents?: ReadonlyArray<SimEvent>;
+}
+
+/** Founders were "born" before day 1 (never lambs to the eagle). */
+function initBirthDays(world: WorldDef): Record<string, number> {
+  const bd: Record<string, number> = {};
+  world.sheepPositions.forEach((_, i) => {
+    bd[`sheep-${i}`] = 0;
+  });
+  return bd;
 }
 
 // ─── Creation ──────────────────────────────────────────────────────────────
@@ -258,17 +337,29 @@ export function createRanchForWorld(world: WorldDef, seed?: number): RanchState 
   // Pasture starts healthy but uneven — some rich patches, some thin.
   const land: number[][] = [];
   const landMin: number[][] = [];
+  const danger: number[][] = [];
+  const patches: number[][] = [];
   for (let y = 0; y < wm.height; y++) {
     const row: number[] = [];
     const rowMin: number[] = [];
+    const dRow: number[] = [];
+    const pRow: number[] = [];
     for (let x = 0; x < wm.width; x++) {
       const q = wm.grazeable[y]?.[x] ? clamp01(rngRange(rng, 0.6, 0.95)) : 0;
       row.push(q);
       rowMin.push(q);
+      dRow.push(0);
+      pRow.push(0);
     }
     land.push(row);
     landMin.push(rowMin);
+    danger.push(dRow);
+    patches.push(pRow);
   }
+  const wariness: Record<string, number> = {};
+  world.sheepPositions.forEach((_, i) => {
+    wariness[`sheep-${i}`] = clamp01(rngRange(rng, 0.05, 0.3));
+  });
   return {
     seed: base,
     tick: 0,
@@ -278,6 +369,14 @@ export function createRanchForWorld(world: WorldDef, seed?: number): RanchState 
     day: 1,
     land,
     landMin,
+    danger,
+    wariness,
+    birthDay: initBirthDays(world),
+    memory: { barkTraining: 0, patches, transfers: 0 },
+    predators: {
+      eagle: { active: false, pos: null },
+      bear: { present: false, arrivedDay: 0, pos: null, scared: {} },
+    },
     events: [],
   };
 }
@@ -290,6 +389,21 @@ function cloneRanch(r: RanchState): RanchState {
     rng: { state: r.rng.state },
     land: r.land.map((row) => [...row]),
     landMin: r.landMin.map((row) => [...row]),
+    danger: r.danger.map((row) => [...row]),
+    wariness: { ...r.wariness },
+    birthDay: { ...r.birthDay },
+    memory: {
+      ...r.memory,
+      patches: r.memory.patches.map((row) => [...row]),
+    },
+    predators: {
+      eagle: { ...r.predators.eagle, pos: r.predators.eagle.pos ? { ...r.predators.eagle.pos } : null },
+      bear: {
+        ...r.predators.bear,
+        pos: r.predators.bear.pos ? { ...r.predators.bear.pos } : null,
+        scared: { ...r.predators.bear.scared },
+      },
+    },
     events: [],
   };
 }
@@ -319,6 +433,226 @@ function stepLand(ranch: RanchState, ctx: RanchCtxInput, mods: SeasonMods): void
   }
 }
 
+// ─── Danger heatmap + herd memory ─────────────────────────────────────────
+
+/** Write danger around a position (falloff by chebyshev distance, capped 0..1). */
+function writeDanger(ranch: RanchState, pos: Position, radius: number, amount: number): void {
+  const { width, height } = ranch.world;
+  for (let y = Math.max(0, pos.y - radius); y <= Math.min(height - 1, pos.y + radius); y++) {
+    for (let x = Math.max(0, pos.x - radius); x <= Math.min(width - 1, pos.x + radius); x++) {
+      const d = Math.max(Math.abs(x - pos.x), Math.abs(y - pos.y));
+      const falloff = 1 - d / (radius + 1);
+      ranch.danger[y]![x]! = clamp01(ranch.danger[y]![x]! + amount * falloff);
+    }
+  }
+}
+
+/** Danger at a cell (0 for out-of-bounds). */
+export function dangerAt(ranch: RanchState, x: number, y: number): number {
+  return ranch.danger[y]?.[x] ?? 0;
+}
+
+/** Flock-average wariness over known sheep. */
+function flockWariness(ranch: RanchState): number {
+  const vals = Object.values(ranch.wariness);
+  if (vals.length === 0) return 0;
+  return vals.reduce((a, b) => a + b, 0) / vals.length;
+}
+
+/** Sheep within WARINESS_RADIUS of a strike grow warier (falloff-scaled). */
+function raiseWariness(ranch: RanchState, pos: Position, ctx: RanchCtxInput): void {
+  for (const s of ctx.sheep) {
+    if (s.collected) continue;
+    const d = chebDist(s.pos, pos);
+    if (d <= WARINESS_RADIUS) {
+      const bump = 0.25 * (1 - d / (WARINESS_RADIUS + 1));
+      ranch.wariness[s.id] = clamp01((ranch.wariness[s.id] ?? 0.1) + bump);
+    }
+  }
+}
+
+/**
+ * Memory transfer at a lamb's birth — culture as heredity. The lamb's
+ * inherited wariness is a convex blend: half the flock's average (what the
+ * flock KNOWS) and a quarter from each parent (what its line knows), so it
+ * can never exceed the bounds of what the flock already carries.
+ */
+export function transferMemoryToLamb(
+  ranch: RanchState,
+  lambId: string,
+  parents: [string, string] | null,
+  events: RanchEvent[],
+): void {
+  const flock = flockWariness(ranch);
+  const pa = parents ? (ranch.wariness[parents[0]] ?? flock) : flock;
+  const pb = parents ? (ranch.wariness[parents[1]] ?? flock) : flock;
+  const inherited = clamp01(0.5 * flock + 0.25 * pa + 0.25 * pb);
+  ranch.wariness[lambId] = inherited;
+  ranch.memory.transfers += 1;
+  // The flock shows the lamb the good grass: top patches get a nudge.
+  const top = topPatches(ranch.memory.patches, ranch.world.pastureCells, 3);
+  for (const p of top) {
+    ranch.memory.patches[p.y]![p.x]! = clamp01(ranch.memory.patches[p.y]![p.x]! + 0.05);
+  }
+  events.push({ type: 'memory-transferred', lambId, wariness: r2(inherited) });
+}
+
+/** Top N grazing patches by remembered esteem (snapshot + lamb-seeding). */
+function topPatches(
+  patches: number[][],
+  cells: ReadonlyArray<Position>,
+  n: number,
+): Position[] {
+  return [...cells]
+    .map((p) => ({ p, v: patches[p.y]?.[p.x] ?? 0 }))
+    .filter((c) => c.v > 0.05)
+    .sort((a, b) => b.v - a.v || a.p.y * 1000 + a.p.x - (b.p.y * 1000 + b.p.x))
+    .slice(0, n)
+    .map((c) => c.p);
+}
+
+/** Grazing writes patch memory: sheep on good grass mark the cell. */
+function stepPatchMemory(ranch: RanchState, ctx: RanchCtxInput): void {
+  for (const s of ctx.sheep) {
+    if (s.collected) continue;
+    const q = ranch.land[s.pos.y]?.[s.pos.x] ?? 0;
+    if (q > 0.5) {
+      ranch.memory.patches[s.pos.y]![s.pos.x]! = clamp01(
+        ranch.memory.patches[s.pos.y]![s.pos.x]! + 0.01,
+      );
+    }
+  }
+}
+
+/** Dawn: memories fade a hair — they persist across dawns, they aren't eternal. */
+function decayMemories(ranch: RanchState): void {
+  for (const row of ranch.danger) {
+    for (let x = 0; x < row.length; x++) row[x]! *= DANGER_DECAY;
+  }
+  for (const row of ranch.memory.patches) {
+    for (let x = 0; x < row.length; x++) row[x]! *= PATCH_DECAY;
+  }
+}
+
+/**
+ * Bark-training command (pure): the store calls this when a player bark
+ * influences ≥ 3 sheep. Training only ever rises and caps at 1 — a trained
+ * flock herds differently: barkReach = 0.6 + 0.8 × barkTraining (documented
+ * for the engine; eagles are deterred outright past BARK_DETERS_EAGLE).
+ */
+export function trainBark(ranch: RanchState, sheepInfluenced: number): RanchState {
+  const next = cloneRanch(ranch);
+  if (sheepInfluenced >= 3) {
+    next.memory.barkTraining = clamp01(next.memory.barkTraining + BARK_TRAIN_STEP);
+  }
+  return next;
+}
+
+/** Bark effectiveness multiplier the engine should apply (0.6 .. 1.4). */
+export function barkReachMultiplier(ranch: RanchState): number {
+  return 0.6 + 0.8 * ranch.memory.barkTraining;
+}
+
+// ─── Predators ─────────────────────────────────────────────────────────────
+
+/** Is this sheep an eagle-vulnerable lamb (born ≤ LAMB_AGE_DAYS ago)? Founders (born day 0) never count. */
+export function isLamb(ranch: RanchState, id: string, day: number): boolean {
+  const born = ranch.birthDay[id];
+  return born !== undefined && born > 0 && day - born <= LAMB_AGE_DAYS;
+}
+
+/**
+ * Dawn eagle stoop (hour 5, spring/summer peak, autumn rare, winter never).
+ * Resolution order — each layer is a system the player has invested in:
+ *   1. trained bark (barkTraining > 0.5) deters the eagle outright,
+ *   2. else inherited danger memory (cell ≥ DANGER_KNOWN) or high wariness
+ *      lets the lamb dodge,
+ *   3. else the strike lands: condition/wool loss (economics), the heatmap
+ *      is written, and every sheep in sight grows warier. Kid-safe: no kill.
+ */
+function stepEagle(ranch: RanchState, ctx: RanchCtxInput, mods: SeasonMods, events: RanchEvent[]): void {
+  ranch.predators.eagle.active = false;
+  ranch.predators.eagle.pos = null;
+  if (ctx.hour !== 5 || mods.eagle <= 0) return;
+  if (rngNext(ranch.rng) >= mods.eagle) return;
+
+  // Pick the most exposed lamb (lowest inherited danger at its own cell).
+  let target: { id: string; pos: Position } | null = null;
+  let targetDanger = Infinity;
+  for (const s of ctx.sheep) {
+    if (s.collected || !isLamb(ranch, s.id, ctx.day)) continue;
+    const d = dangerAt(ranch, s.pos.x, s.pos.y);
+    if (d < targetDanger) {
+      targetDanger = d;
+      target = { id: s.id, pos: { ...s.pos } };
+    }
+  }
+  if (!target) return;
+
+  ranch.predators.eagle.active = true;
+  ranch.predators.eagle.pos = target.pos;
+
+  if (ranch.memory.barkTraining > BARK_DETERS_EAGLE) {
+    events.push({ type: 'eagle-deterred', lambId: target.id });
+    writeDanger(ranch, target.pos, EAGLE_RADIUS, 0.1); // the shadow still teaches
+    return;
+  }
+  if (targetDanger >= DANGER_KNOWN || (ranch.wariness[target.id] ?? 0) >= 0.6) {
+    events.push({ type: 'eagle-dodged', lambId: target.id });
+    writeDanger(ranch, target.pos, EAGLE_RADIUS, 0.15); // near-miss reinforced
+    raiseWariness(ranch, target.pos, ctx);
+    return;
+  }
+  events.push({ type: 'eagle-strike', lambId: target.id, pos: target.pos });
+  writeDanger(ranch, target.pos, EAGLE_RADIUS, EAGLE_DANGER);
+  raiseWariness(ranch, target.pos, ctx);
+}
+
+/**
+ * The autumn bear at the honey-tree: arrives on a slow roll, haunts for
+ * BEAR_VISIT_DAYS, scares sheep that graze too close (once each), writes a
+ * broad danger zone, then moves on with the season.
+ */
+function stepBear(ranch: RanchState, ctx: RanchCtxInput, mods: SeasonMods, events: RanchEvent[]): void {
+  const bear = ranch.predators.bear;
+  const honey = ranch.world.honeyTree;
+
+  if (bear.present) {
+    const seasonTurned = !mods.bear;
+    const stayedTooLong = ctx.day - bear.arrivedDay >= BEAR_VISIT_DAYS;
+    if (seasonTurned || stayedTooLong) {
+      bear.present = false;
+      bear.pos = null;
+      bear.scared = {};
+      events.push({ type: 'bear-left' });
+      return;
+    }
+    // Scare sheep grazing within 2 cells of the honey-tree (once per visit).
+    if (honey && ctx.hour >= 6 && ctx.hour <= 20) {
+      for (const s of ctx.sheep) {
+        if (s.collected || bear.scared[s.id]) continue;
+        if (chebDist(s.pos, honey) <= 2 && rngNext(ranch.rng) < 0.2) {
+          bear.scared[s.id] = true;
+          events.push({ type: 'bear-scare', sheepId: s.id, pos: { ...s.pos } });
+          writeDanger(ranch, honey, BEAR_RADIUS, BEAR_DANGER);
+          raiseWariness(ranch, honey, ctx);
+        }
+      }
+    }
+    return;
+  }
+
+  // Not present: autumn roll to arrive at the honey-tree (daylight hours).
+  if (mods.bear && honey && ctx.hour >= 6 && ctx.hour <= 20 && rngNext(ranch.rng) < 0.02) {
+    bear.present = true;
+    bear.arrivedDay = ctx.day;
+    bear.pos = { ...honey };
+    bear.scared = {};
+    writeDanger(ranch, honey, BEAR_RADIUS, BEAR_DANGER);
+    events.push({ type: 'bear-arrived', pos: { ...honey } });
+  }
+}
+
 // ─── The step ──────────────────────────────────────────────────────────────
 
 /**
@@ -340,6 +674,27 @@ export function stepRanch(ranch: RanchState, ctx: RanchCtxInput): RanchState {
 
   const mods = seasonMods(ctx.day);
   stepLand(next, ctx, mods);
+
+  // ── Herd memory: patches grow as sheep graze; dawns fade all memory ──
+  stepPatchMemory(next, ctx);
+  const wasDawn = ctx.hour === 5;
+  if (wasDawn) decayMemories(next);
+
+  // ── Predators: dawn eagle stoops lambs; the autumn bear haunts the honey-tree ──
+  stepEagle(next, ctx, mods, events);
+  stepBear(next, ctx, mods, events);
+
+  // ── Lamb births (rolled by sim.ts) → memory transfer: culture as heredity ──
+  // Note: sim.ts's lamb-born events carry parents at runtime; the declared
+  // union doesn't expose it, so read it defensively (no sim.ts edits allowed).
+  for (const ev of ctx.simEvents ?? []) {
+    if (ev.type === 'lamb-born') {
+      next.birthDay[ev.id] = ctx.day;
+      next.wariness[ev.id] = next.wariness[ev.id] ?? 0.1;
+      const parents = (ev as { parents?: [string, string] }).parents ?? null;
+      transferMemoryToLamb(next, ev.id, parents, events);
+    }
+  }
 
   next.events = events;
   return next;
@@ -364,6 +719,23 @@ export interface RanchSnapshot {
     degraded: number;
     /** Cells at least 0.15 above their all-time low (actively recovering). */
     recovering: number;
+  };
+  predators: {
+    eagle: { active: boolean; pos: Position | null };
+    bear: { present: boolean; pos: Position | null; daysLeft: number };
+    /** Inherited danger heatmap, cells ≥ 0.05 (ghost-red lanes for renderers). */
+    dangerHeatmap: Array<{ x: number; y: number; v: number }>;
+  };
+  memory: {
+    barkTraining: number;
+    /** Bark effectiveness multiplier the engine applies (0.6 .. 1.4). */
+    barkReach: number;
+    /** Best-remembered grazing patches (top 6). */
+    topPatches: Array<{ x: number; y: number; v: number }>;
+    /** Flock-average wariness 0..1. */
+    wariness: number;
+    /** Lambs born already knowing the flock's dangers (memory transfers). */
+    transfers: number;
   };
   renderHints: {
     /** Winter overlay: every grazeable cell, intensity by winter depth. */
@@ -421,6 +793,40 @@ export function getRanchSnapshot(ranch: RanchState): RanchSnapshot {
       averageHealth: r2(sum / n),
       degraded,
       recovering,
+    },
+    predators: {
+      eagle: {
+        active: ranch.predators.eagle.active,
+        pos: ranch.predators.eagle.pos ? { ...ranch.predators.eagle.pos } : null,
+      },
+      bear: {
+        present: ranch.predators.bear.present,
+        pos: ranch.predators.bear.pos ? { ...ranch.predators.bear.pos } : null,
+        daysLeft: ranch.predators.bear.present
+          ? Math.max(0, BEAR_VISIT_DAYS - (ranch.day - ranch.predators.bear.arrivedDay))
+          : 0,
+      },
+      dangerHeatmap: (() => {
+        const out: Array<{ x: number; y: number; v: number }> = [];
+        for (let y = 0; y < ranch.world.height; y++) {
+          for (let x = 0; x < ranch.world.width; x++) {
+            const v = ranch.danger[y]?.[x] ?? 0;
+            if (v >= 0.05) out.push({ x, y, v: r2(v) });
+          }
+        }
+        return out;
+      })(),
+    },
+    memory: {
+      barkTraining: r2(ranch.memory.barkTraining),
+      barkReach: r2(barkReachMultiplier(ranch)),
+      topPatches: ranch.world.pastureCells
+        .map((p) => ({ x: p.x, y: p.y, v: r2(ranch.memory.patches[p.y]?.[p.x] ?? 0) }))
+        .filter((c) => c.v >= 0.05)
+        .sort((a, b) => b.v - a.v || a.y * 1000 + a.x - (b.y * 1000 + b.x))
+        .slice(0, 6),
+      wariness: r2(flockWariness(ranch)),
+      transfers: ranch.memory.transfers,
     },
     renderHints: {
       snowCells,
