@@ -8,6 +8,7 @@ import { RANK_COLORS, RANK_LABELS } from '@/lib/mist/types';
 import { getAudioPrefs, setAudioPrefs } from '@/lib/mist/audio';
 import { STORY, paperButton, honeyButton, FONT_STORY } from './tokens';
 import CharacterIntroCard from './CharacterIntroCard';
+import { useHeart } from '@/hooks/useHeart';
 
 /** Paper-colored drifting mist blob; animation class provides the drift. */
 function MistBlob({
@@ -47,6 +48,7 @@ function MistBlob({
 export default function TitleScreen() {
   const { setScreen, saveData, startDailyChallenge } = useMistStore();
   const [audio, setAudio] = useState(getAudioPrefs);
+  const { growth } = useHeart(saveData.levelResults);
 
   const daily = generateDailyChallenge();
   const dailyDone = Boolean(saveData.dailyChallenges[daily.date]?.completed);
@@ -200,7 +202,7 @@ export default function TitleScreen() {
             <CharacterIntroCard />
           </motion.div>
 
-          {/* Rank badge */}
+          {/* Rank badge + Mist's age line (she grows with the Tale) */}
           <motion.div
             initial={{ scale: 0.7, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
@@ -231,6 +233,19 @@ export default function TitleScreen() {
               }}
             />
             {RANK_LABELS[saveData.currentRank]}
+            <span
+              aria-hidden
+              className="font-story"
+              style={{
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: STORY.inkSoft,
+                borderLeft: `1.5px solid ${STORY.paperEdge}`,
+                paddingLeft: 8,
+              }}
+            >
+              {growth.chip} {growth.ageLine}
+            </span>
           </motion.div>
 
           {/* Menu buttons */}

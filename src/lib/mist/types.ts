@@ -516,6 +516,11 @@ export interface GameState {
   tutorialIndex: number;
   // Sandbox
   sandboxParams: SandboxParams;
+  // Heart lane (additive): puppy bark fumbles + one-shot delight moments.
+  /** Non-null for ~2.5s after a puppy yip-fumble: Elder Bark's encouraging line. */
+  lastBarkFumble: string | null;
+  /** A delight moment waiting to play (set by completeLevel / weather entry). */
+  pendingDelight: { kind: 'firstSnow' | 'fireflyBloom' | 'doubleRainbow'; line: string } | null;
 }
 
 export interface SandboxParams {

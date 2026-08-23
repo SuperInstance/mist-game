@@ -16,6 +16,14 @@ import { LEVELS, DIALOG_TREE, calculateStars, getLevelById } from './levels';
 import { SKILL_TREE, canUnlockSkill } from './skills';
 import { loadSave, saveSave, saveLevelResult, recordCollectible, unlockSkill, saveDailyChallenge, createNewSave, resetSave as resetSaveData } from './save';
 import { generateDailyChallenge, getTodayString, getDailyWeather, getDailyBreeds } from './daily';
+// Heart lane (additive): Mist's growth, Bramble, delights — pure game-lib
+// systems + the client runtime that owns the heart save.
+import { rt } from '../game/heartRuntime';
+import { withCampaignDay, addHerdTraining } from '../game/heart';
+import { growthStageOf, growthProfile, rollBarkFumble, fumbleLine, type GrowthRng } from '../game/growth';
+import { chooseCompanion, createCompanionState, applyBond, retireCompanion, COMPANION_RETIRE_DAY } from '../game/companion';
+import { stepDelight } from '../game/delight';
+import { rollTemperament, type SimRng, type Temperament } from '../game/sim';
 
 export interface MistStore extends GameState {
   // Save data
@@ -60,6 +68,11 @@ const DEFAULT_INPUT: InputState = {
 };
 
 const DEFAULT_WEATHER: Weather = Weather.Clear;
+
+/** Fumble RNG stream — seeded once from the heart, deterministic per save. */
+let fumbleRng: GrowthRng = { state: 0x5eed };
+/** Companion peril flag (rescue bond source), reset each level. */
+let companionWasInPeril = false;
 
 function createDogEntity(pos: { x: number; y: number }, unlockedAbilities: string[]): DogEntity {
   const abilities = unlockedAbilities
@@ -150,10 +163,14 @@ export const useMistStore = create<MistStore>((set, get) => ({
   frameCount: 0,
   lastTime: 0,
   quiltView: false,
+  lastBarkFumble: null,
+  pendingDelight: null,
 
   init: () => {
     const save = loadSave();
     set({ saveData: save });
+    // Seed the fumble stream from the heart save — same save, same yips.
+    fumbleRng = { state: rt().get().seed >>> 0 };
   },
 
   setScreen: (screen) => set({ screen }),
@@ -209,7 +226,9 @@ export const useMistStore = create<MistStore>((set, get) => ({
       tutorialIndex: 0,
       flockingParams,
       entities: [dog, ...sheep, ...collectibles, ...obstacles],
+      lastBarkFumble: null,
     });
+    companionWasInPeril = false;
   },
 
   startDailyChallenge: () => {
@@ -309,6 +328,8 @@ export const useMistStore = create<MistStore>((set, get) => ({
 
     // --- Dog Movement ---
     let speed = DOG_SPEED * dt;
+    // Heart lane: puppy legs are shorter — she grows into her speed.
+    speed *= growthProfile(growthStageOf(rt().get().campaignDay)).speedMult;
     if (dog.abilities.includes(DogAbility.Dash) && dog.dashTimer > 0) {
       speed *= 2.5;
       dog.dashTimer -= dt;
@@ -371,6 +392,33 @@ export const useMistStore = create<MistStore>((set, get) => ({
     // --- Flocking Update ---
     const sheep = [...state.sheep];
     updateFlocking(sheep, dog, grid, gw, gh, state.flockingParams, dt);
+
+    // --- Heart lane: the companion (Bramble) ---
+    // She follows Mist loosely and the bond rises near her. Runs on a slow
+    // cadence off the render path (every ~90 / ~150 frames).
+    const heartLive = rt().get();
+    if (heartLive.companion && sheep.length > 0) {
+      const cIdx = Math.min(heartLive.companion.flockIndex, sheep.length - 1);
+      const bramble = sheep[cIdx];
+      if (bramble && !bramble.isInPen && !bramble.isLost) {
+        const bd = Math.hypot(bramble.pos.x - dog.pos.x, bramble.pos.y - dog.pos.y);
+        // Loose following: drift toward Mist when far.
+        if (state.frameCount % 90 === 0 && bd > 4) {
+          const ux = (dog.pos.x - bramble.pos.x) / bd;
+          const uy = (dog.pos.y - bramble.pos.y) / bd;
+          const nx = Math.max(0.5, Math.min(gw - 1.5, bramble.pos.x + ux * 0.8));
+          const ny = Math.max(0.5, Math.min(gh - 1.5, bramble.pos.y + uy * 0.8));
+          if (grid[Math.round(ny)]?.[Math.round(nx)]?.walkable) {
+            bramble.pos = { x: nx, y: ny };
+          }
+        }
+        // Perximity bond tick + peril watch (she may need rescuing).
+        if (state.frameCount % 150 === 0 && bd < 2.5) {
+          rt().update((h) => (h.companion ? { ...h, companion: applyBond(h.companion, 'proximity') } : h));
+        }
+        if (bramble.happiness < 30 && bd < 2) companionWasInPeril = true;
+      }
+    }
 
     // --- Check Pen Entries ---
     const { count: newSheepInPen } = checkPenEntries(sheep, gw, gh);
@@ -515,6 +563,19 @@ export const useMistStore = create<MistStore>((set, get) => ({
     const maxBarks = state.currentLevel?.constraints.maxBarks;
     if (maxBarks && state.barksUsed >= maxBarks) return;
 
+    // ── Heart lane: puppy yip-fumbles ──────────────────────────────
+    // 10% of puppy barks come out as a tiny yip — cute animation line,
+    // Elder Bark encouragement, NEVER a cost (no bark consumed, no push).
+    const heartNow = rt().get();
+    const stage = growthStageOf(heartNow.campaignDay);
+    if (rollBarkFumble(fumbleRng, stage)) {
+      set({
+        dog: { ...state.dog, barkCooldown: 0.28, isBarking: false },
+        lastBarkFumble: fumbleLine(state.barksUsed),
+      });
+      return;
+    }
+
     const dog = { ...state.dog };
     dog.isBarking = true;
     dog.barkCooldown = BARK_COOLDOWN;
@@ -553,6 +614,11 @@ export const useMistStore = create<MistStore>((set, get) => ({
       barksUsed: state.barksUsed + 1,
       particles: [...state.particles, ...particles],
     });
+
+    // ── Heart lane: an adult's bark trains the flock (persists) ──────
+    if (growthProfile(growthStageOf(rt().get().campaignDay)).trainsFlock) {
+      rt().update((h) => addHerdTraining(h));
+    }
   },
 
   useAbility: () => {
@@ -672,6 +738,49 @@ export const useMistStore = create<MistStore>((set, get) => ({
     }
     saveSave(save);
 
+    // ── Heart lane: the Tale's emotional bookkeeping ────────────────────
+    let rainbowLine: string | null = null;
+    if (level.id !== 'daily') {
+      const preFlock = state.sheep;
+      const passed = stars >= 1;
+      rt().update((h) => {
+        let heart = withCampaignDay(h, save.levelResults);
+        // First Morning's end: one sheep steps forward and chooses Mist.
+        if (passed && level.id === 'app-1' && !heart.companion) {
+          const rng: SimRng = { state: heart.seed >>> 0 };
+          const flockSize = Math.max(preFlock.length, 4);
+          const rolled: Temperament[] = [];
+          for (let i = 0; i < flockSize; i++) rolled.push(rollTemperament(rng, i));
+          const chosen = chooseCompanion(heart.seed, rolled);
+          heart = { ...heart, companion: createCompanionState(heart.seed, chosen.index, 1, Date.now()) };
+        }
+        if (heart.companion) {
+          const comp = heart.companion;
+          // She penned with your help — and a perilous level, survived together.
+          const cIdx = Math.min(comp.flockIndex, Math.max(preFlock.length - 1, 0));
+          const bramblePenned = preFlock[cIdx]?.isInPen === true;
+          let nextComp = comp;
+          if (passed && bramblePenned) {
+            nextComp = applyBond(nextComp, companionWasInPeril ? 'rescue' : 'pen');
+          }
+          // Old age arrives gently — she retires to the farm meadow.
+          nextComp = retireCompanion(nextComp, Math.max(COMPANION_RETIRE_DAY, heart.campaignDay));
+          heart = { ...heart, companion: nextComp };
+        }
+        // The first storm that clears into victory is a double rainbow.
+        const wasStormyLevel = level.weather === Weather.Rainy || level.weather === Weather.Snowy;
+        if (passed && wasStormyLevel) {
+          const r = stepDelight(heart.delight, {
+            lightLevel: null, weather: 'sun', warmSeason: true, wasStorming: true,
+          });
+          heart = { ...heart, delight: r.seen };
+          for (const ev of r.events) if (ev.kind === 'doubleRainbow') rainbowLine = ev.line;
+        }
+        return heart;
+      });
+      companionWasInPeril = false;
+    }
+
     // Show outro dialog if all sheep herded
     if (stars >= 1 && level.dialogOutro) {
       set({
@@ -679,12 +788,14 @@ export const useMistStore = create<MistStore>((set, get) => ({
         isComplete: true,
         saveData: save,
         currentDialog: level.dialogOutro,
+        ...(rainbowLine ? { pendingDelight: { kind: 'doubleRainbow' as const, line: rainbowLine } } : {}),
       });
     } else {
       set({
         screen: 'level_complete',
         isComplete: true,
         saveData: save,
+        ...(rainbowLine ? { pendingDelight: { kind: 'doubleRainbow' as const, line: rainbowLine } } : {}),
       });
     }
   },

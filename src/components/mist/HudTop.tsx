@@ -4,6 +4,8 @@ import type { CSSProperties, ReactNode } from 'react';
 import { useMistStore } from '@/lib/mist/engine';
 import { STORY, FONT_STORY } from './tokens';
 import SheepRing from './SheepRing';
+import CompanionCard from './CompanionCard';
+import { useHeart } from '@/hooks/useHeart';
 
 function formatTime(seconds: number): string {
   const s = Math.max(0, Math.ceil(seconds));
@@ -77,7 +79,11 @@ export default function HudTop() {
     discoveriesThisLevel,
     setScreen,
     setQuiltView,
+    saveData,
   } = useMistStore();
+
+  // Heart lane: Mist's age chip + Bramble's card.
+  const { growth, companion, greeting } = useHeart(saveData.levelResults);
 
   if (!currentLevel) return null;
 
@@ -166,9 +172,13 @@ export default function HudTop() {
         </div>
       </div>
 
-      {/* Right: sheep ring + stat chips */}
+      {/* Right: companion + sheep ring + stat chips */}
+      <CompanionCard snapshot={companion} greetingLine={greeting} />
       <SheepRing penned={sheepInPen} total={totalSheep} size={40} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 4 }}>
+        <Chip title={`Mist — ${growth.chipLabel}`}>
+          {growth.chip} {growth.chipLabel}
+        </Chip>
         <Chip
           title={timeLimit ? 'Time left' : 'Time elapsed'}
           color={timeUrgent ? 'var(--danger)' : undefined}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useMistStore } from '@/lib/mist/engine';
 import { LEVELS, isLevelUnlocked, getLevelsForRank } from '@/lib/mist/levels';
@@ -31,6 +31,16 @@ import MistTitleScreen from '@/components/mist/TitleScreen';
 import { STORY, paperPanel, paperButton, honeyButton, FONT_STORY } from '@/components/mist/tokens';
 // The Lab — expanded sandbox (experiment workbench)
 import LabScreen from '@/components/mist/lab/LabScreen';
+// The heart lane — companion bond, growth, the scored meadow, delights, the ending
+import DelightMoment from '@/components/mist/DelightMoment';
+import EndingCard from '@/components/mist/EndingCard';
+import { useMeadowScore } from '@/hooks/useMeadowScore';
+import { useHeart, setHeartFlag } from '@/hooks/useHeart';
+import { buildEndingPanels, isCampaignComplete } from '@/lib/game/ending';
+import { stepDelight } from '@/lib/game/delight';
+import { rt } from '@/lib/game/heartRuntime';
+import { seasonOfDay } from '@/lib/game/ranch';
+import { seasonVariantOf, type MeadowWeatherKind } from '@/lib/game/score';
 
 // ============================================================
 // TILE COLORS — Rich voxel-style palette
@@ -68,6 +78,20 @@ const WEATHER_BG: Record<string, string> = {
   starry: 'linear-gradient(180deg, #22303C 0%, #2E4148 55%, #3E534D 100%)',
 };
 
+/** Campaign weather enum → score vocabulary. */
+function mapWeatherForScore(w: string | undefined): MeadowWeatherKind {
+  switch (w) {
+    case 'rainy': return 'rain';
+    case 'snowy': return 'snow';
+    case 'golden': return 'golden';
+    case 'starry': return 'starry';
+    case 'foggy': return 'fog';
+    case 'windy': return 'windy';
+    case 'cloudy': return 'cloudy';
+    default: return 'clear';
+  }
+}
+
 // ============================================================
 // MAIN GAME COMPONENT
 // ============================================================
@@ -78,6 +102,25 @@ export default function MistGame() {
   const [isClient, setIsClient] = useState(false);
   const [mobileDir, setMobileDir] = useState<string>('none');
   const lastMobileDirRef = useRef<Direction>('none');
+
+  // The heart: growth day follows campaign progress everywhere.
+  const { heart } = useHeart(store.saveData.levelResults);
+
+  // The scored meadow — one player for the whole session; the arrangement
+  // follows the screen (title hums calm; levels follow their weather). The
+  // first-snow delight holds the music's breath (duckRequest transition).
+  const inGame = store.screen === 'game' && !store.isPaused;
+  const levelWeather = mapWeatherForScore(store.currentLevel?.weather);
+  const delightActive = store.pendingDelight?.kind ?? null;
+  useMeadowScore({
+    weather: store.screen === 'game' ? levelWeather : 'clear',
+    season: seasonVariantOf(seasonOfDay(Math.max(heart.campaignDay, 0) * 2 + 1)),
+    dusk: new Date().getHours() >= 18 && new Date().getHours() < 21,
+    site: store.currentLevel?.rank === 'apprentice' ? 'farm' : 'meadow',
+    volume: store.saveData.musicVolume,
+    active: inGame || store.screen === 'title',
+    duckRequest: delightActive === 'firstSnow' ? 1 : 0,
+  });
 
   // Init on mount
   useEffect(() => {
@@ -187,7 +230,12 @@ export default function MistGame() {
           {store.screen === 'settings' && <SettingsScreen key="settings" />}
           {store.screen === 'farm' && <FarmScreen key="farm" />}
         </AnimatePresence>
-        <QuiltOverlay
+        {/* Delight moments — one-shot wonders, any screen the heart is on */}
+      <DelightMoment
+        event={store.pendingDelight}
+        onDone={() => useMistStore.setState({ pendingDelight: null })}
+      />
+      <QuiltOverlay
           open={store.quiltView}
           onClose={() => store.setQuiltView(false)}
           onPauseGame={(paused) => useMistStore.setState({ isPaused: paused })}
@@ -291,7 +339,39 @@ function GameScreen({ setMobileDir }: { setMobileDir: (d: string) => void }) {
   const store = useMistStore();
   const { grid, gridWidth, gridHeight, dog, sheep, collectibles, particles,
     sheepInPen, totalSheep, isPaused,
-    currentLevel, currentDialog, weather, activeTutorial, discoveriesThisLevel, isComplete } = store;
+    currentLevel, currentDialog, weather, activeTutorial, discoveriesThisLevel, isComplete,
+    lastBarkFumble } = store;
+
+  // ── Heart lane: delights fire on level entry (first snow, first warm
+  // night) — each once per save, through the same stepDelight the engine
+  // uses, so the once-only invariant holds from both paths.
+  useEffect(() => {
+    if (!currentLevel || currentLevel.id === 'daily') return;
+    const w = mapWeatherForScore(currentLevel.weather);
+    const r = stepDelight(rt().get().delight, {
+      weather: w,
+      lightLevel: null,
+      warmSeason: true,
+      wasStorming: false,
+    });
+    if (r.events.length > 0) {
+      rt().update((h) => ({ ...h, delight: r.seen }));
+      useMistStore.setState({ pendingDelight: r.events[0]! });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentLevel?.id]);
+
+  // ── Heart lane: the puppy yip-fumble toast (encouraging, 2.5s).
+  const [fumbleToast, setFumbleToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lastBarkFumble) return;
+    setFumbleToast(lastBarkFumble);
+    const t = setTimeout(() => {
+      setFumbleToast(null);
+      useMistStore.setState({ lastBarkFumble: null });
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [lastBarkFumble]);
 
   // Pen-in celebration staging — banner + confetti whenever a sheep lands
   const prevPennedRef = useRef(0);
@@ -715,6 +795,22 @@ function GameScreen({ setMobileDir }: { setMobileDir: (d: string) => void }) {
         </div>
       )}
 
+      {/* Puppy fumble whisper — Elder Bark, encouraging, never a lesson in cost */}
+      {fumbleToast && !currentDialog && (
+        <motion.div
+          key={fumbleToast}
+          initial={{ y: 12, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          className="absolute bottom-56 sm:bottom-36 left-1/2 -translate-x-1/2 z-30 max-w-xs px-2"
+        >
+          <div className="deckle-top px-3 py-2" style={paperPanel}>
+            <p className="text-center font-story italic text-sm" style={{ color: STORY.inkSoft }}>
+              🌳 {fumbleToast}
+            </p>
+          </div>
+        </motion.div>
+      )}
+
       {/* Touch controls — D-pad + BARK (≥44px targets) */}
       <TouchControls
         onDir={(d) => setMobileDir(d)}
@@ -755,6 +851,17 @@ function LevelCompleteScreen() {
   const store = useMistStore();
   const { currentLevel, timer, sheepInPen, totalSheep, discoveriesThisLevel, currentDialog, saveData } = store;
 
+  // ── Heart lane: the ending card, once — after the outro dialog closes.
+  const { heart } = useHeart(saveData.levelResults);
+  const campaignDone = isCampaignComplete(saveData.levelResults);
+  const showEnding = campaignDone && !currentDialog && !heart.endingSeen;
+  const endingData = useMemo(
+    () => (showEnding ? buildEndingPanels(heart) : null),
+    // rebuild only when the ending flips visible — the heart is stable here
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [showEnding],
+  );
+
   const isDaily = currentLevel?.id === 'daily';
   const result = currentLevel ? (isDaily ? saveData.dailyChallenges[generateDailyChallenge().date] : saveData.levelResults[currentLevel.id]) : null;
   const stars = result?.stars ?? 0;
@@ -783,6 +890,13 @@ function LevelCompleteScreen() {
         ? 'linear-gradient(180deg, #2F5233 0%, #5B8C5A 50%, #7FAF7E 100%)'
         : 'linear-gradient(180deg, #4A4238 0%, #6E615B 100%)' }}
     >
+      {/* The Tale's last page — Mist old, a framed wrong guess, once */}
+      {endingData && (
+        <EndingCard
+          data={endingData}
+          onClose={() => setHeartFlag('endingSeen', true)}
+        />
+      )}
       {/* Celebration staging — fanfare plays via useGameAudio */}
       {passed && <ConfettiBurst count={34} />}
       {passed && <QuestBanner title={stars >= 3 ? 'A Perfect Herd!' : 'Quest Complete!'} subtitle={currentLevel.name} />}

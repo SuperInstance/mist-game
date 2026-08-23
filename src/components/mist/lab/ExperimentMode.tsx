@@ -15,6 +15,8 @@ import {
 } from '@/lib/game/lab';
 import { renderResultCard } from './draw';
 import type { LabRun } from '@/lib/game/labEngine';
+import { rt } from '@/lib/game/heartRuntime';
+import { recordExperiment } from '@/lib/game/heart';
 import { STORY, paperPanel, honeyButton, paperButton, FONT_STORY } from '@/components/mist/tokens';
 
 type Phase = 'idle' | 'baseline' | 'tweak' | 'measure' | 'result';
@@ -79,6 +81,13 @@ export default function ExperimentMode({ runRef, params, onVerdict }: Experiment
     const res = stampExperiment(rec);
     setResult(res);
     onVerdict(res, rec.hypothesis);
+    // Heart lane: the experiment log — the ending card frames the first
+    // refuted hypothesis from this history.
+    rt().update((h) => recordExperiment(h, {
+      hypothesis: rec.hypothesis,
+      verdict: res.verdict,
+      atIso: new Date(rec.createdAt).toISOString(),
+    }));
     // Render the shareable card.
     window.setTimeout(() => {
       const canvas = cardCanvasRef.current;
