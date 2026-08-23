@@ -302,6 +302,14 @@ export interface RanchState {
   memory: FlockMemory;
   /** Eagle + bear state. */
   predators: PredatorState;
+  /** Genetics v2: genomes, pedigree, mutation counter. */
+  genetics: {
+    genomes: Record<string, SheepGenome>;
+    pedigree: Record<string, PedigreeRecord>;
+    mutations: number;
+  };
+  /** The ranch ledger + per-sheep fleece/condition. */
+  economy: RanchEconomy;
   /** Events produced by the most recent stepRanch — read, react, move on. */
   events: RanchEvent[];
 }
@@ -360,6 +368,38 @@ export function createRanchForWorld(world: WorldDef, seed?: number): RanchState 
   world.sheepPositions.forEach((_, i) => {
     wariness[`sheep-${i}`] = clamp01(rngRange(rng, 0.05, 0.3));
   });
+
+  // Founders: rolled genomes + generation-0 pedigree + economy books.
+  const genomes: Record<string, SheepGenome> = {};
+  const pedigree: Record<string, PedigreeRecord> = {};
+  const fleece: Record<string, number> = {};
+  const condition: Record<string, number> = {};
+  const rollCoat = (): CoatAllele => {
+    const r = rngNext(rng);
+    return r < 0.5 ? 'W' : r < 0.8 ? 'b' : 'r';
+  };
+  world.sheepPositions.forEach((_, i) => {
+    const id = `sheep-${i}`;
+    const coat: [CoatAllele, CoatAllele] = [rollCoat(), rollCoat()];
+    const horns: [HornAllele, HornAllele] = [rngNext(rng) < 0.7 ? 'P' : 'h', rngNext(rng) < 0.7 ? 'P' : 'h'];
+    const spotting: [SpotAllele, SpotAllele] = [rngNext(rng) < 0.85 ? 'S' : 's', rngNext(rng) < 0.85 ? 'S' : 's'];
+    const name = sheepName(id, 0);
+    genomes[id] = {
+      id,
+      name,
+      coat: { alleles: coat, phenotype: coatPhenotype(coat[0]!, coat[1]!) },
+      horns: { alleles: horns, phenotype: hornPhenotype(horns[0]!, horns[1]!) },
+      spotting: { alleles: spotting, phenotype: spotPhenotype(spotting[0]!, spotting[1]!) },
+    };
+    pedigree[id] = {
+      id, name, parents: null, generation: 0, birthDay: 0,
+      coat: genomes[id]!.coat.phenotype,
+      horns: genomes[id]!.horns.phenotype,
+      spotting: genomes[id]!.spotting.phenotype,
+    };
+    fleece[id] = rngRange(rng, 0.5, 1.5);
+    condition[id] = 0.85;
+  });
   return {
     seed: base,
     tick: 0,
@@ -376,6 +416,16 @@ export function createRanchForWorld(world: WorldDef, seed?: number): RanchState 
     predators: {
       eagle: { active: false, pos: null },
       bear: { present: false, arrivedDay: 0, pos: null, scared: {} },
+    },
+    genetics: { genomes, pedigree, mutations: 0 },
+    economy: {
+      coins: STARTING_COINS,
+      woolStock: 0,
+      thread: 0,
+      hay: STARTING_HAY,
+      fleece,
+      condition,
+      ledger: [],
     },
     events: [],
   };
@@ -403,6 +453,21 @@ function cloneRanch(r: RanchState): RanchState {
         pos: r.predators.bear.pos ? { ...r.predators.bear.pos } : null,
         scared: { ...r.predators.bear.scared },
       },
+    },
+    genetics: {
+      genomes: Object.fromEntries(
+        Object.entries(r.genetics.genomes).map(([k, g]) => [k, { ...g }]),
+      ),
+      pedigree: Object.fromEntries(
+        Object.entries(r.genetics.pedigree).map(([k, p]) => [k, { ...p }]),
+      ),
+      mutations: r.genetics.mutations,
+    },
+    economy: {
+      ...r.economy,
+      fleece: { ...r.economy.fleece },
+      condition: { ...r.economy.condition },
+      ledger: r.economy.ledger.map((row) => ({ ...row })),
     },
     events: [],
   };
@@ -606,6 +671,9 @@ function stepEagle(ranch: RanchState, ctx: RanchCtxInput, mods: SeasonMods, even
   events.push({ type: 'eagle-strike', lambId: target.id, pos: target.pos });
   writeDanger(ranch, target.pos, EAGLE_RADIUS, EAGLE_DANGER);
   raiseWariness(ranch, target.pos, ctx);
+  // The cost lands in the flock's body: condition and fleece (kid-safe).
+  ranch.economy.condition[target.id] = clamp01((ranch.economy.condition[target.id] ?? 0.6) - 0.2);
+  ranch.economy.fleece[target.id] = Math.max(0, (ranch.economy.fleece[target.id] ?? 0) - 0.3);
 }
 
 /**
@@ -636,6 +704,7 @@ function stepBear(ranch: RanchState, ctx: RanchCtxInput, mods: SeasonMods, event
           events.push({ type: 'bear-scare', sheepId: s.id, pos: { ...s.pos } });
           writeDanger(ranch, honey, BEAR_RADIUS, BEAR_DANGER);
           raiseWariness(ranch, honey, ctx);
+          ranch.economy.condition[s.id] = clamp01((ranch.economy.condition[s.id] ?? 0.6) - 0.1);
         }
       }
     }
@@ -651,6 +720,343 @@ function stepBear(ranch: RanchState, ctx: RanchCtxInput, mods: SeasonMods, event
     writeDanger(ranch, honey, BEAR_RADIUS, BEAR_DANGER);
     events.push({ type: 'bear-arrived', pos: { ...honey }, day: ctx.day });
   }
+}
+
+// ─── Genetics v2 (visible loci, Mendelian-ish + rare mutation) ──────────
+
+/** Coat alleles with dominance W > b > r (white, black, brown). */
+export type CoatAllele = 'W' | 'b' | 'r';
+/** Horn alleles: P (polled) dominant; hh grows horns. */
+export type HornAllele = 'P' | 'h';
+/** Spotting alleles: S (solid) dominant; ss breaks the coat into patches. */
+export type SpotAllele = 'S' | 's';
+
+export type CoatPhenotype = 'white' | 'black' | 'brown';
+export type HornPhenotype = 'polled' | 'horned';
+export type SpotPhenotype = 'solid' | 'spotted';
+
+export interface SheepGenome {
+  id: string;
+  /** Procedural name, deterministic from id + alleles (never re-rolled). */
+  name: string;
+  coat: { alleles: [CoatAllele, CoatAllele]; phenotype: CoatPhenotype };
+  horns: { alleles: [HornAllele, HornAllele]; phenotype: HornPhenotype };
+  spotting: { alleles: [SpotAllele, SpotAllele]; phenotype: SpotPhenotype };
+}
+
+/** An inspectable pedigree node — the Lab's /breed advisor + lineage views read these. */
+export interface PedigreeRecord {
+  id: string;
+  name: string;
+  parents: [string, string] | null;
+  /** Founders are generation 0; lambs are 1 + max(parent generations). */
+  generation: number;
+  birthDay: number;
+  coat: CoatPhenotype;
+  horns: HornPhenotype;
+  spotting: SpotPhenotype;
+}
+
+/** Rare per-locus mutation rate (each gamete allele flips with this chance). */
+export const MUTATION_RATE = 0.04;
+
+const COAT_ORDER: CoatAllele[] = ['W', 'b', 'r'];
+
+export function coatPhenotype(a: CoatAllele, b: CoatAllele): CoatPhenotype {
+  // Dominance W > b > r: the highest-ranking allele present wins.
+  const rank = (x: CoatAllele) => COAT_ORDER.indexOf(x);
+  const top = rank(a) <= rank(b) ? a : b;
+  return top === 'W' ? 'white' : top === 'b' ? 'black' : 'brown';
+}
+
+export function hornPhenotype(a: HornAllele, b: HornAllele): HornPhenotype {
+  return a === 'h' && b === 'h' ? 'horned' : 'polled';
+}
+
+export function spotPhenotype(a: SpotAllele, b: SpotAllele): SpotPhenotype {
+  return a === 's' && b === 's' ? 'spotted' : 'solid';
+}
+
+/** Meiosis: one allele per locus from each parent, with rare mutation. */
+function meiosis<T extends string>(
+  alleles: [T, T],
+  pool: readonly T[],
+  rng: RanchRng,
+): { gene: T; mutated: boolean } {
+  let gene = alleles[rngNext(rng) < 0.5 ? 0 : 1]!;
+  let mutated = false;
+  if (rngNext(rng) < MUTATION_RATE) {
+    const others = pool.filter((p) => p !== gene);
+    gene = others[Math.floor(rngNext(rng) * others.length)]!;
+    mutated = true;
+  }
+  return { gene, mutated };
+}
+
+/** Breed two genomes — Mendelian segregation + rare mutation, all loci. */
+export function breedGenome(mother: SheepGenome, father: SheepGenome, rng: RanchRng): {
+  coat: [CoatAllele, CoatAllele];
+  horns: [HornAllele, HornAllele];
+  spotting: [SpotAllele, SpotAllele];
+  mutations: number;
+} {
+  let mutations = 0;
+  const draw = <T extends string>(m: [T, T], f: [T, T], pool: readonly T[]): [T, T] => {
+    const a = meiosis(m, pool, rng);
+    const b = meiosis(f, pool, rng);
+    mutations += (a.mutated ? 1 : 0) + (b.mutated ? 1 : 0);
+    return [a.gene, b.gene];
+  };
+  return {
+    coat: draw(mother.coat.alleles, father.coat.alleles, COAT_ORDER),
+    horns: draw(mother.horns.alleles, father.horns.alleles, ['P', 'h']),
+    spotting: draw(mother.spotting.alleles, father.spotting.alleles, ['S', 's']),
+    mutations,
+  };
+}
+
+/** Punnett probabilities for one locus (empirical-free, exact). */
+export function predictCross(
+  mother: SheepGenome,
+  father: SheepGenome,
+): {
+  coat: Record<CoatPhenotype, number>;
+  horns: Record<HornPhenotype, number>;
+  spotting: Record<SpotPhenotype, number>;
+  /** Per-locus mutation rate applied on top (compounds slightly outward). */
+  mutationRate: number;
+} {
+  const locus = <T extends string>(m: [T, T], f: [T, T]) => {
+    const table: Record<string, number> = {};
+    for (const a of m) {
+      for (const b of f) {
+        table[`${a}${b}`] = (table[`${a}${b}`] ?? 0) + 0.25;
+      }
+    }
+    return table;
+  };
+  const coatTable = locus(mother.coat.alleles, father.coat.alleles);
+  const coat: Record<CoatPhenotype, number> = { white: 0, black: 0, brown: 0 };
+  for (const [key, p] of Object.entries(coatTable)) {
+    coat[coatPhenotype(key[0] as CoatAllele, key[1] as CoatAllele)] += p;
+  }
+  const hornTable = locus(mother.horns.alleles, father.horns.alleles);
+  const horns: Record<HornPhenotype, number> = { polled: 0, horned: 0 };
+  for (const [key, p] of Object.entries(hornTable)) {
+    horns[hornPhenotype(key[0] as HornAllele, key[1] as HornAllele)] += p;
+  }
+  const spotTable = locus(mother.spotting.alleles, father.spotting.alleles);
+  const spotting: Record<SpotPhenotype, number> = { solid: 0, spotted: 0 };
+  for (const [key, p] of Object.entries(spotTable)) {
+    spotting[spotPhenotype(key[0] as SpotAllele, key[1] as SpotAllele)] += p;
+  }
+  return { coat, horns, spotting, mutationRate: MUTATION_RATE };
+}
+
+// ─── Procedural names ──────────────────────────────────────────────────
+
+const NAME_TABLE = [
+  'Bram', 'Willa', 'Tansy', 'Moss', 'Juniper', 'Clover', 'Birch', 'Hazel',
+  'Fern', 'Rowan', 'Poppy', 'Sorrel', 'Heather', 'Basil', 'Maple', 'Reed',
+  'Ivy', 'Alder', 'Pip', 'Sage', 'Thistle', 'Briar', 'Dune', 'Wren',
+  'Fable', 'Gorse', 'Lark', 'Meadow', 'Nettle', 'Oat', 'Petal', 'Quill',
+  'Rook', 'Sundew', 'Tuppence', 'Vetch', 'Whistle', 'Yarrow', 'Zinnia',
+  'Bracken', 'Cress', 'Dill', 'Elm', 'Flax', 'Goose', 'Holly', 'Kestrel', 'Linden',
+] as const;
+
+const DAWN_EPITHETS = [
+  'of the First Dawn',
+  'of the Second Dawn',
+  'of the Third Dawn',
+  'of the Deep Flock',
+] as const;
+
+/** Deterministic pastoral name: given name from the id, lambs wear their generation. */
+export function sheepName(id: string, generation: number): string {
+  const h = hashString(id);
+  const given = NAME_TABLE[h % NAME_TABLE.length]!;
+  if (generation <= 0) return given;
+  return `${given} ${DAWN_EPITHETS[Math.min(generation - 1, DAWN_EPITHETS.length - 1)]!}`;
+}
+
+// ─── Ranch economics ───────────────────────────────────────────────────
+
+export interface LedgerRow {
+  day: number;
+  kind: 'shear' | 'spin' | 'trade' | 'buy-hay' | 'feed-day' | 'auto-buy';
+  /** Coin delta (negative = spent). */
+  delta: number;
+  note: string;
+}
+
+export interface RanchEconomy {
+  coins: number;
+  /** Shorn wool in the barn, kg (2dp). */
+  woolStock: number;
+  /** Spun thread, skeins. */
+  thread: number;
+  /** Hay bales (fractional as consumed). */
+  hay: number;
+  /** Fleece on hoof per sheep, kg (grows until sheared). */
+  fleece: Record<string, number>;
+  /** Body condition per sheep 0..1 (grazing/season/feed driven). */
+  condition: Record<string, number>;
+  /** Recent book entries (ring buffer, newest last, ≤ 12). */
+  ledger: LedgerRow[];
+}
+
+/** Max fleece a sheep carries before shearing stops paying. */
+export const FLEECE_MAX = 3.5;
+const WOOL_PER_TICK = 0.006;
+const SPIN_YIELD = 2; // skeins per kg of wool
+const HAY_PER_SHEEP_PER_DAY = 0.2; // one bale feeds five sheep for a day
+const STARTING_COINS = 12;
+const STARTING_HAY = 6;
+
+/** Market prices by season: winter thread dear, winter hay dearer. */
+export function marketPrices(day: number): { thread: number; hay: number } {
+  return seasonOfDay(day) === 'winter' ? { thread: 5, hay: 3 } : { thread: 4, hay: 2 };
+}
+
+function ledgerPush(econ: RanchEconomy, row: LedgerRow): void {
+  econ.ledger.push(row);
+  if (econ.ledger.length > 12) econ.ledger.splice(0, econ.ledger.length - 12);
+}
+
+/**
+ * Per-tick economy: fleece grows with season × LAND QUALITY × condition —
+ * overgrazed pasture literally grows less wool. Condition tracks the energy
+ * budget: grazing gains, winter drains; hour-23 feed-day covers winter from
+ * hay, auto-buys with coins, or lets condition slip (the ledger shows all).
+ */
+function stepEconomy(
+  ranch: RanchState,
+  ctx: RanchCtxInput,
+  mods: SeasonMods,
+  events: RanchEvent[],
+): void {
+  const econ = ranch.economy;
+  const active = ctx.sheep.filter((s) => !s.collected);
+
+  for (const s of active) {
+    // Ensure books exist for sheep the ranch hasn't met (late-arriving lambs).
+    if (econ.fleece[s.id] === undefined) econ.fleece[s.id] = 0;
+    if (econ.condition[s.id] === undefined) econ.condition[s.id] = 0.85;
+    const q = ranch.world.grazeable[s.pos.y]?.[s.pos.x] ? ranch.land[s.pos.y]![s.pos.x]! : 0;
+    const cond = econ.condition[s.id]!;
+
+    // Fleece: season × land-health-linked yield × condition — the ledger IS the grass.
+    const growth =
+      WOOL_PER_TICK * mods.wool * (0.35 + 0.65 * q) * (0.5 + 0.5 * cond);
+    econ.fleece[s.id] = Math.min(FLEECE_MAX, econ.fleece[s.id]! + growth);
+
+    // Condition: graze gains vs season drain.
+    const gain = ranch.world.grazeable[s.pos.y]?.[s.pos.x] ? 0.0025 * (0.3 + 0.7 * q) : 0;
+    const drain = 0.0012 * mods.energy;
+    econ.condition[s.id] = clamp01(cond + gain - drain);
+  }
+
+  // Feed-day at the day's last hour: winter hay, or emergency for the starving.
+  if (ctx.hour === 23 && active.length > 0) {
+    const winter = seasonOfDay(ctx.day) === 'winter';
+    const starving = active.filter((s) => (econ.condition[s.id] ?? 1) < 0.25).length;
+    if (winter || starving > 0) {
+      const need = active.length * HAY_PER_SHEEP_PER_DAY;
+      const prices = marketPrices(ctx.day);
+      let fromStock = Math.min(econ.hay, need);
+      let bought = 0;
+      let shortfall = 0;
+      econ.hay = Math.round((econ.hay - fromStock) * 100) / 100;
+      let stillNeeded = Math.round((need - fromStock) * 100) / 100;
+      if (stillNeeded > 0) {
+        const cost = stillNeeded * prices.hay;
+        if (econ.coins >= cost) {
+          econ.coins -= Math.round(cost * 100) / 100;
+          bought = stillNeeded;
+          stillNeeded = 0;
+          ledgerPush(econ, {
+            day: ctx.day, kind: 'auto-buy', delta: -Math.round(cost * 100) / 100,
+            note: `winter feed auto-bought ${bought.toFixed(1)} bales`,
+          });
+        } else {
+          shortfall = stillNeeded;
+        }
+      }
+      if (shortfall > 0) {
+        // Unfed sheep slip — every fifth sheep unfed loses condition.
+        const unfed = active.filter((s) => (econ.condition[s.id] ?? 1) < 0.999);
+        for (const s of unfed) {
+          econ.condition[s.id] = clamp01((econ.condition[s.id] ?? 0.5) - 0.1 * (shortfall / need));
+        }
+      }
+      events.push({
+        type: 'feed-day',
+        balesEaten: Math.round(fromStock * 100) / 100,
+        bought: Math.round(bought * 100) / 100,
+        shortfall: Math.round(shortfall * 100) / 100,
+      });
+      if (fromStock > 0) {
+        ledgerPush(econ, {
+          day: ctx.day, kind: 'feed-day', delta: 0,
+          note: `flock ate ${fromStock.toFixed(1)} bales of hay`,
+        });
+      }
+    }
+  }
+}
+
+// ─── Pure economy commands (store calls these on player actions) ───────
+
+/** Shear a sheep's fleece into the wool stock (needs ≥ 0.5 kg on hoof). */
+export function shearSheep(ranch: RanchState, sheepId: string): RanchState {
+  const next = cloneRanch(ranch);
+  const kg = next.economy.fleece[sheepId] ?? 0;
+  if (kg < 0.5) return ranch; // too thin to shear — no-op
+  next.economy.fleece[sheepId] = 0;
+  next.economy.woolStock = Math.round((next.economy.woolStock + kg) * 100) / 100;
+  ledgerPush(next.economy, { day: next.day, kind: 'shear', delta: 0, note: `sheared ${kg.toFixed(2)} kg` });
+  next.events = [{ type: 'shear', sheepId, kg: Math.round(kg * 100) / 100 }];
+  return next;
+}
+
+/** Spin the whole wool stock into thread (1 kg → 2 skeins). */
+export function spinThread(ranch: RanchState): RanchState {
+  const next = cloneRanch(ranch);
+  const kg = next.economy.woolStock;
+  if (kg < 0.25) return ranch;
+  const skeins = Math.floor(kg * SPIN_YIELD);
+  next.economy.woolStock = Math.round((kg - skeins / SPIN_YIELD) * 100) / 100;
+  next.economy.thread += skeins;
+  ledgerPush(next.economy, { day: next.day, kind: 'spin', delta: 0, note: `spun ${skeins} skeins` });
+  next.events = [{ type: 'spin', kg, skeins }];
+  return next;
+}
+
+/** Trade skeins for coins at the day's thread price. */
+export function tradeThread(ranch: RanchState, skeins: number): RanchState {
+  const next = cloneRanch(ranch);
+  const sell = Math.min(Math.floor(skeins), next.economy.thread);
+  if (sell <= 0) return ranch;
+  const coins = sell * marketPrices(next.day).thread;
+  next.economy.thread -= sell;
+  next.economy.coins += coins;
+  ledgerPush(next.economy, { day: next.day, kind: 'trade', delta: coins, note: `sold ${sell} skeins` });
+  next.events = [{ type: 'trade', skeins: sell, coins }];
+  return next;
+}
+
+/** Buy hay bales at the day's hay price (no-op if coins run short). */
+export function buyHay(ranch: RanchState, bales: number): RanchState {
+  const next = cloneRanch(ranch);
+  const n = Math.floor(bales);
+  if (n <= 0) return ranch;
+  const cost = n * marketPrices(next.day).hay;
+  if (next.economy.coins < cost) return ranch;
+  next.economy.coins -= cost;
+  next.economy.hay += n;
+  ledgerPush(next.economy, { day: next.day, kind: 'buy-hay', delta: -cost, note: `bought ${n} bales` });
+  next.events = [{ type: 'buy-hay', bales: n, coins: cost }];
+  return next;
 }
 
 // ─── The step ──────────────────────────────────────────────────────────────
@@ -675,6 +1081,9 @@ export function stepRanch(ranch: RanchState, ctx: RanchCtxInput): RanchState {
   const mods = seasonMods(ctx.day);
   stepLand(next, ctx, mods);
 
+  // ── Economy: fleece grows, condition tracks the energy budget ──
+  stepEconomy(next, ctx, mods, events);
+
   // ── Herd memory: patches grow as sheep graze; dawns fade all memory ──
   stepPatchMemory(next, ctx);
   const wasDawn = ctx.hour === 5;
@@ -684,7 +1093,7 @@ export function stepRanch(ranch: RanchState, ctx: RanchCtxInput): RanchState {
   stepEagle(next, ctx, mods, events);
   stepBear(next, ctx, mods, events);
 
-  // ── Lamb births (rolled by sim.ts) → memory transfer: culture as heredity ──
+  // ── Lamb births (rolled by sim.ts) → genetics v2 + memory transfer ──
   // Note: sim.ts's lamb-born events carry parents at runtime; the declared
   // union doesn't expose it, so read it defensively (no sim.ts edits allowed).
   for (const ev of ctx.simEvents ?? []) {
@@ -693,11 +1102,65 @@ export function stepRanch(ranch: RanchState, ctx: RanchCtxInput): RanchState {
       next.wariness[ev.id] = next.wariness[ev.id] ?? 0.1;
       const parents = (ev as { parents?: [string, string] }).parents ?? null;
       transferMemoryToLamb(next, ev.id, parents, events);
+      birthGenome(next, ev.id, parents, ctx.day, events);
     }
   }
 
   next.events = events;
   return next;
+}
+
+/**
+ * Genetics v2 birth: breed visible loci from the parents (fallback to a
+ * founder-style roll for unknown parents), name the lamb, record pedigree.
+ */
+function birthGenome(
+  ranch: RanchState,
+  lambId: string,
+  parents: [string, string] | null,
+  day: number,
+  events: RanchEvent[],
+): void {
+  const g = ranch.genetics;
+  const ma = parents ? g.genomes[parents[0]] : undefined;
+  const pa = parents ? g.genomes[parents[1]] : undefined;
+  let coat: [CoatAllele, CoatAllele];
+  let horns: [HornAllele, HornAllele];
+  let spotting: [SpotAllele, SpotAllele];
+  if (ma && pa) {
+    const bred = breedGenome(ma, pa, ranch.rng);
+    coat = bred.coat;
+    horns = bred.horns;
+    spotting = bred.spotting;
+    g.mutations += bred.mutations;
+  } else {
+    // Unknown parents: roll a founder-style genome (the flock absorbs strays).
+    const roll = (p: number) => rngNext(ranch.rng) < p;
+    coat = [roll(0.5) ? 'W' : roll(0.6) ? 'b' : 'r', roll(0.5) ? 'W' : roll(0.6) ? 'b' : 'r'];
+    horns = [roll(0.7) ? 'P' : 'h', roll(0.7) ? 'P' : 'h'];
+    spotting = [roll(0.85) ? 'S' : 's', roll(0.85) ? 'S' : 's'];
+  }
+  const gen0 = parents ? Math.max(g.pedigree[parents[0]]?.generation ?? 0, g.pedigree[parents[1]]?.generation ?? 0) : 0;
+  const generation = gen0 + 1;
+  const name = sheepName(lambId, generation);
+  g.genomes[lambId] = {
+    id: lambId,
+    name,
+    coat: { alleles: coat, phenotype: coatPhenotype(coat[0]!, coat[1]!) },
+    horns: { alleles: horns, phenotype: hornPhenotype(horns[0]!, horns[1]!) },
+    spotting: { alleles: spotting, phenotype: spotPhenotype(spotting[0]!, spotting[1]!) },
+  };
+  g.pedigree[lambId] = {
+    id: lambId,
+    name,
+    parents,
+    generation,
+    birthDay: day,
+    coat: g.genomes[lambId]!.coat.phenotype,
+    horns: g.genomes[lambId]!.horns.phenotype,
+    spotting: g.genomes[lambId]!.spotting.phenotype,
+  };
+  events.push({ type: 'lamb-genome', id: lambId, name });
 }
 
 // ─── Snapshot API (mirrors getSimSnapshot) ─────────────────────────────────
@@ -736,6 +1199,35 @@ export interface RanchSnapshot {
     wariness: number;
     /** Lambs born already knowing the flock's dangers (memory transfers). */
     transfers: number;
+  };
+  genetics: {
+    /** id → visible traits + name (what a renderer or /breed advisor shows). */
+    bySheep: Record<string, {
+      name: string;
+      coat: CoatPhenotype;
+      horns: HornPhenotype;
+      spotting: SpotPhenotype;
+      fleece: number;
+      condition: number;
+    }>;
+    generations: number;
+    lambsInBooks: number;
+    mutations: number;
+    /** Inspectable pedigree — founders gen 0, lambs 1 + max(parents). */
+    pedigree: PedigreeRecord[];
+  };
+  economy: {
+    coins: number;
+    woolStock: number;
+    thread: number;
+    hay: number;
+    prices: { thread: number; hay: number };
+    /** Winter feed cost per day if hay must be bought (the carrying-capacity line). */
+    feedCostPerDay: number;
+    averageCondition: number;
+    averageFleece: number;
+    hungry: number;
+    ledger: LedgerRow[];
   };
   renderHints: {
     /** Winter overlay: every grazeable cell, intensity by winter depth. */
@@ -828,6 +1320,48 @@ export function getRanchSnapshot(ranch: RanchState): RanchSnapshot {
       wariness: r2(flockWariness(ranch)),
       transfers: ranch.memory.transfers,
     },
+    genetics: {
+      bySheep: Object.fromEntries(
+        Object.entries(ranch.genetics.genomes).map(([id, g]) => [
+          id,
+          {
+            name: g.name,
+            coat: g.coat.phenotype,
+            horns: g.horns.phenotype,
+            spotting: g.spotting.phenotype,
+            fleece: r2(ranch.economy.fleece[id] ?? 0),
+            condition: r2(ranch.economy.condition[id] ?? 0),
+          },
+        ]),
+      ),
+      generations: Math.max(0, ...Object.values(ranch.genetics.pedigree).map((p) => p.generation)),
+      lambsInBooks: Object.values(ranch.genetics.pedigree).filter((p) => p.generation > 0).length,
+      mutations: ranch.genetics.mutations,
+      pedigree: Object.values(ranch.genetics.pedigree)
+        .sort((a, b) => a.generation - b.generation || a.birthDay - b.birthDay || (a.id < b.id ? -1 : 1))
+        .map((p) => ({ ...p, parents: p.parents ? [p.parents[0], p.parents[1]] : null })),
+    },
+    economy: (() => {
+      const econ = ranch.economy;
+      const fleeces = Object.values(econ.fleece);
+      const conds = Object.values(econ.condition);
+      const n = Math.max(1, fleeces.length);
+      const avgFleece = fleeces.reduce((a, b) => a + b, 0) / n;
+      const avgCond = conds.length > 0 ? conds.reduce((a, b) => a + b, 0) / Math.max(1, conds.length) : 0;
+      const sheepCount = fleeces.length;
+      return {
+        coins: econ.coins,
+        woolStock: r2(econ.woolStock),
+        thread: econ.thread,
+        hay: r2(econ.hay),
+        prices: marketPrices(ranch.day),
+        feedCostPerDay: r2(sheepCount * HAY_PER_SHEEP_PER_DAY * marketPrices(ranch.day).hay),
+        averageCondition: r2(avgCond),
+        averageFleece: r2(avgFleece),
+        hungry: conds.filter((c) => c < 0.3).length,
+        ledger: econ.ledger.map((row) => ({ ...row })),
+      };
+    })(),
     renderHints: {
       snowCells,
       dryGrassCells,
